@@ -75,7 +75,7 @@
         }
 
         // Resilient 3-channel Extension ZIP downloader (works on Vercel Edge CDN, Vercel API, and local/iframe preview)
-        async function downloadExtensionZip(version = '4.2') {
+        async function downloadExtensionZip(version = '4.3') {
             const filename = `fb-tool-ext-v${version}.zip`;
             const cacheBust = `v=${encodeURIComponent(version)}&t=${Date.now()}`;
             let zipBytes = null;
@@ -928,13 +928,16 @@
 
         function mergeFbUserPayload(prev, incoming) {
             if (!incoming || typeof incoming !== 'object') return prev || null;
+            const prevPid = prev?.personalId ? String(prev.personalId).trim() : null;
+            const incPid = incoming?.personalId ? String(incoming.personalId).trim() : null;
             const sameAccount = Boolean(
                 prev && (
-                    (prev.personalId && incoming.personalId && String(prev.personalId) === String(incoming.personalId)) ||
-                    (prev.userId && incoming.userId && String(prev.userId) === String(incoming.userId))
+                    (prevPid && incPid)
+                        ? (prevPid === incPid)
+                        : (prev.userId && incoming.userId && String(prev.userId) === String(incoming.userId))
                 )
             );
-            const personalId = incoming.personalId || (sameAccount ? prev.personalId : null) || (!incoming.isPageProfile ? incoming.userId : null);
+            const personalId = incPid || (sameAccount ? prevPid : null) || (!incoming.isPageProfile ? incoming.userId : null);
             const actingPageId = incoming.isPageProfile ? (incoming.actingPageId || incoming.userId || null) : null;
             const isPageProfile = Boolean(incoming.isPageProfile && actingPageId);
 
@@ -1030,6 +1033,10 @@
                 qrTemplate: 'https://img.vietqr.io/image/mbbank-0886041173-compact.png'
             });
             const [fbUser, setFbUser] = useState(() => storage.get('fb_user_info', null));
+            const fbUserRef = useRef(fbUser);
+            useEffect(() => {
+                fbUserRef.current = fbUser;
+            }, [fbUser]);
             const [content, setContent] = useState(() => storage.get('fb_post_content', '') || '');
             const [groups, setGroups] = useState(() => storage.get('fb_groups', []));
             const [selectedGroups, setSelectedGroups] = useState(() => new Set(storage.get('fb_selected_groups', [])));
@@ -1112,7 +1119,7 @@ Input:
             const [shareCaption, setShareCaption] = useState('');
             const [isScanning, setIsScanning] = useState(false);
             const [isScanningGroups, setIsScanningGroups] = useState(false); // Track group scan
-            const REQUIRED_EXT_VERSION = '4.2';
+            const REQUIRED_EXT_VERSION = '4.3';
             const [installedExtVersion, setInstalledExtVersion] = useState(() => (typeof document !== 'undefined' ? (document.documentElement?.dataset?.fbToolInstalled || '') : ''));
             const [duplicateExtCount, setDuplicateExtCount] = useState(0);
             const seenExtIdsRef = useRef(new Set());
@@ -1983,51 +1990,108 @@ Input:
                             window.__fbClearTimer = null;
                         }
                         if (data) {
-                            let mergedUser = null;
-                            setFbUser(prev => {
-                                mergedUser = mergeFbUserPayload(prev, data);
-                                if (type === 'FB_USER_INFO' && (!prev || prev.userId !== mergedUser.userId)) {
-                                    const toastName = cleanFbDisplayName(mergedUser.actingPageName || mergedUser.personalName || mergedUser.userName) || 'Facebook';
-                                    showToast(`Đã kết nối: ${toastName}`, 'success');
-                                }
-                                storage.set('fb_user_info', mergedUser);
-                                return mergedUser;
-                            });
+                            const prevUser = fbUserRef.current || storage.get('fb_user_info', null);
+                            const mergedUser = mergeFbUserPayload(prevUser, data);
+                            const prevPersonalId = prevUser?.personalId
+                                ? String(prevUser.personalId)
+                                : (!prevUser?.isPageProfile && prevUser?.userId ? String(prevUser.userId) : null);
+                            const nextPersonalId = mergedUser?.personalId
+                                ? String(mergedUser.personalId)
+                                : (!mergedUser?.isPageProfile && mergedUser?.userId ? String(mergedUser.userId) : null);
+                            const isAccountSwitched = Boolean(
+                                prevPersonalId && nextPersonalId && prevPersonalId !== nextPersonalId
+                            );
+                            const prevActiveId = prevUser?.userId ? String(prevUser.userId) : null;
+                            const nextActiveId = mergedUser?.userId ? String(mergedUser.userId) : null;
 
-                            // Merge any Pages discovered automatically by the extension (including active Page if switched)
+                            fbUserRef.current = mergedUser;
+                            storage.set('fb_user_info', mergedUser);
+                            setFbUser(mergedUser);
+
+                            if (type === 'FB_USER_INFO' && (!prevUser || isAccountSwitched || prevActiveId !== nextActiveId)) {
+                                const toastName = cleanFbDisplayName(
+                                    mergedUser.isPageProfile
+                                        ? (mergedUser.actingPageName || mergedUser.personalName || mergedUser.userName)
+                                        : (mergedUser.personalName || mergedUser.userName)
+                                ) || 'Facebook';
+                                showToast(
+                                    isAccountSwitched ? `Đã chuyển tài khoản: ${toastName}` : `Đã kết nối: ${toastName}`,
+                                    'success'
+                                );
+                            }
+
+                            // Build Pages discovered by extension for the current account
                             const discoveredPages = Array.isArray(data.managedPages) ? [...data.managedPages] : [];
-                            if (data.isPageProfile && data.actingPageId) {
-                                const actingName = cleanFbDisplayName(data.actingPageName || data.userName || data.name);
+                            if (mergedUser.isPageProfile && mergedUser.actingPageId) {
+                                const actingName = cleanFbDisplayName(mergedUser.actingPageName || mergedUser.userName || data.name);
                                 if (actingName) {
                                     discoveredPages.unshift({
-                                        id: String(data.actingPageId),
+                                        id: String(mergedUser.actingPageId),
                                         name: actingName,
-                                        image: data.actingPageAvatar || data.userAvatar || null,
-                                        url: `https://www.facebook.com/profile.php?id=${data.actingPageId}`
+                                        image: mergedUser.actingPageAvatar || mergedUser.userAvatar || null,
+                                        url: `https://www.facebook.com/profile.php?id=${mergedUser.actingPageId}`
                                     });
                                 }
                             }
-                            if (discoveredPages.length > 0) {
-                                setFbPages(prev => mergeFbPagesLists(prev, discoveredPages, mergedUser || data));
-                            }
-                            if (data.isPageProfile && data.actingPageId) {
-                                const actingName = cleanFbDisplayName(data.actingPageName || data.userName || data.name);
-                                if (actingName) {
-                                    const actingObj = {
-                                        id: String(data.actingPageId),
+
+                            if (isAccountSwitched) {
+                                // Personal Facebook account changed: wipe previous account's cached Pages & selected Page
+                                const freshPages = mergeFbPagesLists([], discoveredPages, mergedUser);
+                                setFbPages(freshPages);
+                                storage.set('fb_pages', freshPages);
+
+                                if (mergedUser.isPageProfile && mergedUser.actingPageId) {
+                                    const actingName = cleanFbDisplayName(mergedUser.actingPageName || mergedUser.userName || data.name);
+                                    const actingObj = actingName ? {
+                                        id: String(mergedUser.actingPageId),
                                         name: actingName,
-                                        image: data.actingPageAvatar || data.userAvatar || null,
-                                        url: `https://www.facebook.com/profile.php?id=${data.actingPageId}`
-                                    };
-                                    setSelectedPage(prev => (prev && (String(prev.id) === actingObj.id || cleanFbDisplayName(prev.name).toLowerCase() === actingName.toLowerCase())) ? { ...prev, ...actingObj } : actingObj);
+                                        image: mergedUser.actingPageAvatar || mergedUser.userAvatar || null,
+                                        url: `https://www.facebook.com/profile.php?id=${mergedUser.actingPageId}`
+                                    } : null;
+                                    setSelectedPage(actingObj);
+                                } else {
+                                    setSelectedPage(null);
+                                    storage.remove('last_selected_page');
+                                }
+
+                                // Auto-refresh managed Pages for the newly switched account (once per account switch)
+                                if (nextPersonalId && window.__lastAutoFetchedPagesFor !== nextPersonalId) {
+                                    window.__lastAutoFetchedPagesFor = nextPersonalId;
+                                    setTimeout(() => {
+                                        window.postMessage({ type: 'FETCH_USER_PAGES' }, '*');
+                                    }, 350);
+                                }
+                            } else {
+                                if (discoveredPages.length > 0) {
+                                    setFbPages(prev => mergeFbPagesLists(prev, discoveredPages, mergedUser));
+                                }
+                                if (mergedUser.isPageProfile && mergedUser.actingPageId) {
+                                    const actingName = cleanFbDisplayName(mergedUser.actingPageName || mergedUser.userName || data.name);
+                                    if (actingName) {
+                                        const actingObj = {
+                                            id: String(mergedUser.actingPageId),
+                                            name: actingName,
+                                            image: mergedUser.actingPageAvatar || mergedUser.userAvatar || null,
+                                            url: `https://www.facebook.com/profile.php?id=${mergedUser.actingPageId}`
+                                        };
+                                        setSelectedPage(prev => (prev && (String(prev.id) === actingObj.id || cleanFbDisplayName(prev.name).toLowerCase() === actingName.toLowerCase())) ? { ...prev, ...actingObj } : actingObj);
+                                    }
+                                } else if (prevUser?.isPageProfile && !mergedUser.isPageProfile) {
+                                    // User switched from Page back to Personal profile on Facebook
+                                    setSelectedPage(null);
                                 }
                             }
                         }
                     }
                     if (type === 'FB_NOT_LOGGED_IN') {
                         const handleClear = () => {
+                            fbUserRef.current = null;
                             setFbUser(null);
+                            setFbPages([]);
+                            setSelectedPage(null);
                             storage.remove('fb_user_info');
+                            storage.remove('fb_pages');
+                            storage.remove('last_selected_page');
                             if (window.__loginRequested) {
                                 window.__loginRequested = false;
                                 showToast('Chưa kết nối Facebook. Đang mở cửa sổ đăng nhập...', 'warning');
@@ -2280,6 +2344,25 @@ Input:
                     window.postMessage({ type: 'CHECK_EXTENSION' }, '*');
                 }, 2000);
 
+                // Re-sync Facebook personal account & active profile whenever user returns to this tab or periodically while visible
+                let lastFbSyncAt = 0;
+                const triggerFacebookIdentitySync = (force = false) => {
+                    if (!document.documentElement?.dataset?.fbToolInstalled && !storage.get('extension_status', false)) return;
+                    const now = Date.now();
+                    if (!force && now - lastFbSyncAt < 2000) return;
+                    lastFbSyncAt = now;
+                    window.postMessage({ type: 'CHECK_FACEBOOK_LOGIN' }, '*');
+                };
+                const handleWindowFocus = () => triggerFacebookIdentitySync(false);
+                const handleVisibilityChange = () => {
+                    if (!document.hidden) triggerFacebookIdentitySync(false);
+                };
+                window.addEventListener('focus', handleWindowFocus);
+                document.addEventListener('visibilitychange', handleVisibilityChange);
+                const fbSyncIntervalId = setInterval(() => {
+                    if (!document.hidden) triggerFacebookIdentitySync(false);
+                }, 12000);
+
                 // Watchdog to check if extension is disabled or uninstalled
                 watchdogIntervalId = setInterval(() => {
                     if (document.documentElement?.dataset?.fbToolInstalled) {
@@ -2295,7 +2378,10 @@ Input:
 
                 return () => {
                     window.removeEventListener('message', handleMessage);
+                    window.removeEventListener('focus', handleWindowFocus);
+                    document.removeEventListener('visibilitychange', handleVisibilityChange);
                     if (pollIntervalId) clearInterval(pollIntervalId);
+                    if (fbSyncIntervalId) clearInterval(fbSyncIntervalId);
                     if (watchdogIntervalId) clearInterval(watchdogIntervalId);
                 };
             }, []);
@@ -2385,7 +2471,7 @@ Input:
                         showToast('Đã lấy Fanpage mẫu (Chế độ xem trước)!', 'success');
                         return;
                     }
-                    return showToast('Vui lòng cài đặt Extension v4.2 trước!', 'error');
+                    return showToast('Vui lòng cài đặt Extension v4.3 trước!', 'error');
                 }
                 setIsFetchingPages(true);
                 addLog('info', 'Đang tìm tab Fanpage Facebook đang mở...');
@@ -2646,7 +2732,7 @@ Input:
                         addLog('success', '✅ Đã quét 2 bài viết mẫu từ trang');
                         return;
                     }
-                    return showToast('Vui lòng cài đặt Extension v4.2 trước!', 'error');
+                    return showToast('Vui lòng cài đặt Extension v4.3 trước!', 'error');
                 }
 
                 setPagePosts([]);
@@ -2657,7 +2743,7 @@ Input:
             };
 
             const handleSharePosts = async () => {
-                if (!extensionStatus && !previewMode) return showToast('Vui lòng cài đặt Extension v4.2 trước!', 'error');
+                if (!extensionStatus && !previewMode) return showToast('Vui lòng cài đặt Extension v4.3 trước!', 'error');
                 const liveExtVer = installedExtVersion || (typeof document !== 'undefined' ? (document.documentElement?.dataset?.fbToolInstalled || '') : '');
                 if (extensionStatus && liveExtVer && liveExtVer !== REQUIRED_EXT_VERSION) {
                     const msg = `Chrome đang chạy Extension bản cũ (v${liveExtVer})! Vui lòng vào chrome://extensions gỡ bản cũ và cài bản v${REQUIRED_EXT_VERSION} để chia sẻ đúng nhóm đã chọn.`;
@@ -3806,17 +3892,17 @@ Input:
                                                         type="button"
                                                         onClick={async () => {
                                                             try {
-                                                                const { filename, kb } = await downloadExtensionZip('4.2');
-                                                                showToast(`Đã tải ${filename} (${kb} KB)! Hãy gỡ bản cũ trong chrome://extensions rồi nạp thư mục fb-tool-ext-v4.2.`, 'success');
+                                                                const { filename, kb } = await downloadExtensionZip('4.3');
+                                                                showToast(`Đã tải ${filename} (${kb} KB)! Hãy gỡ bản cũ trong chrome://extensions rồi nạp thư mục fb-tool-ext-v4.3.`, 'success');
                                                             } catch (e) {
-                                                                showToast(e?.message || 'Lỗi tải Extension v4.2', 'error');
+                                                                showToast(e?.message || 'Lỗi tải Extension v4.3', 'error');
                                                             }
                                                         }}
-                                                        title="Tải bản cập nhật Extension v4.2 (nhận diện chính xác tên tài khoản cá nhân & tên Trang/Page + hỗ trợ Mobile & đăng bài ngầm)"
+                                                        title="Tải bản cập nhật Extension v4.3 (tự động cập nhật tên cá nhân & Trang khi đổi tài khoản Facebook)"
                                                         className={`w-full flex items-center rounded-lg text-primary bg-primary/10 hover:bg-primary/20 transition-colors font-semibold ${sidebarCollapsed ? 'justify-center p-1.5' : 'justify-center gap-1.5 px-2 py-1.5 text-[11px]'}`}
                                                     >
                                                         <span className="material-symbols-outlined text-[15px]">download</span>
-                                                        {!sidebarCollapsed && <span>Tải Extension v4.2</span>}
+                                                        {!sidebarCollapsed && <span>Tải Extension v4.3</span>}
                                                     </button>
                                                     {!sidebarCollapsed && extensionStatus && installedExtVersion && (
                                                         <div className={`mt-1.5 px-2 py-1 rounded-md text-[10px] font-semibold flex items-center justify-between ${installedExtVersion === REQUIRED_EXT_VERSION && duplicateExtCount <= 1 ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400' : 'bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400'}`}>
@@ -4437,16 +4523,16 @@ Input:
                                                     onClick={async () => {
                                                         setShowUserDropdown(false);
                                                         try {
-                                                            const { filename, kb } = await downloadExtensionZip('4.2');
-                                                            showToast(`Đã tải ${filename} (${kb} KB)! Hãy gỡ bản cũ trong chrome://extensions rồi nạp thư mục fb-tool-ext-v4.2.`, 'success');
+                                                            const { filename, kb } = await downloadExtensionZip('4.3');
+                                                            showToast(`Đã tải ${filename} (${kb} KB)! Hãy gỡ bản cũ trong chrome://extensions rồi nạp thư mục fb-tool-ext-v4.3.`, 'success');
                                                         } catch (e) {
-                                                            showToast(e?.message || 'Lỗi tải Extension v4.2', 'error');
+                                                            showToast(e?.message || 'Lỗi tải Extension v4.3', 'error');
                                                         }
                                                     }}
                                                     className="w-full flex items-center gap-2 px-4 py-2.5 text-xs text-primary hover:bg-primary/5 text-left font-bold transition-all"
                                                 >
                                                     <span className="material-symbols-outlined text-base text-primary">extension</span>
-                                                    Tải Extension v4.2 (.zip)
+                                                    Tải Extension v4.3 (.zip)
                                                 </button>
 
                                                 <button 
@@ -6164,8 +6250,8 @@ Input:
                 setDownloadSuccess('');
 
                 try {
-                    const { filename, kb } = await downloadExtensionZip('4.2');
-                    const successMsg = `Đã tải ${filename} hợp lệ (${kb} KB). Giải nén thư mục fb-tool-ext-v4.2 rồi cài vào chrome://extensions.`;
+                    const { filename, kb } = await downloadExtensionZip('4.3');
+                    const successMsg = `Đã tải ${filename} hợp lệ (${kb} KB). Giải nén thư mục fb-tool-ext-v4.3 rồi cài vào chrome://extensions.`;
                     setDownloadSuccess(successMsg);
                     if (showToast) {
                         showToast(successMsg, 'success');
@@ -6261,7 +6347,7 @@ Input:
                                                     </span>
                                                     <span>{isDownloading ? 'Đang kiểm tra & tải...' : t('ext_download_btn')}</span>
                                                     {!isDownloading && (
-                                                        <span className="text-[11px] font-mono bg-white/20 px-1.5 py-0.5 rounded shrink-0">v4.2</span>
+                                                        <span className="text-[11px] font-mono bg-white/20 px-1.5 py-0.5 rounded shrink-0">v4.3</span>
                                                     )}
                                                 </button>
                                                 <button
