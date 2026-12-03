@@ -673,9 +673,524 @@
             );
         }
 
-        function SettingsAI({ model, setModel, writingStyle, setWritingStyle, customPrompt, setCustomPrompt, defaultPrompt, t, addLog, showToast }) {
+        const PROMPT_QUICK_TEMPLATES = [
+            {
+                label: 'Bán hàng chốt đơn',
+                name: 'Bán hàng chốt đơn tự nhiên',
+                content: `Viết lại nội dung sau thành bài bán hàng Facebook thu hút, thuyết phục tự nhiên và rõ ràng trên điện thoại.
+- Mở đầu bằng một câu dẫn đánh trúng nhu cầu thực tế của khách hàng (không viết toàn chữ IN HOA).
+- Trình bày các lợi ích nổi bật thành từng dòng ngắn có emoji phù hợp ở đầu dòng.
+- Giữ nguyên 100% giá bán, ưu đãi, địa chỉ và SĐT/Zalo nếu bài gốc có (không tự bịa thêm).
+- Kết bài bằng 1 lời mời inbox hoặc bình luận nhẹ nhàng, tự nhiên.
+
+{{content}}`
+            },
+            {
+                label: 'Chia sẻ hội nhóm',
+                name: 'Chia sẻ thân thiện hội nhóm',
+                content: `Viết lại nội dung sau theo giọng chia sẻ tự nhiên, gần gũi như thành viên thật đang kể trải nghiệm trong hội nhóm Facebook.
+- Giảm cảm giác quảng cáo cứng nhắc, dùng ngôn ngữ đời thường, chân thành.
+- Tách đoạn ngắn gọn dễ đọc trên điện thoại, dùng emoji tiết chế.
+- Tuyệt đối giữ nguyên thông tin sự thật trong bài gốc, không bịa thêm số liên hệ hay ưu đãi.
+
+{{content}}`
+            },
+            {
+                label: 'Ngắn gọn thu hút',
+                name: 'Ngắn gọn súc tích đọc nhanh',
+                content: `Rút gọn và viết lại nội dung sau thật súc tích, bắt mắt để người lướt Facebook nắm trọn ý trong 5 giây.
+- Câu mở đầu ngắn gọn, đánh thẳng trọng tâm.
+- Tối đa 3–5 ý chính ngắn, mỗi ý 1 dòng riêng.
+- Giữ nguyên đầy đủ thông tin quan trọng có trong bài gốc, không dùng ký tự markdown.
+
+{{content}}`
+            }
+        ];
+
+        function PromptLibraryModal({
+            isOpen,
+            onClose,
+            savedPrompts = [],
+            activePromptId = 'default',
+            defaultPrompt = '',
+            initialMode = 'create',
+            initialTargetId = null,
+            initialDraftContent = '',
+            onSelectPrompt,
+            onSavePrompt,
+            onDeletePrompt,
+            showToast
+        }) {
+            const [selectedViewId, setSelectedViewId] = useState('new'); // 'new' | 'default' | prompt.id
+            const [nameInput, setNameInput] = useState('');
+            const [contentInput, setContentInput] = useState('');
+            const [searchTerm, setSearchTerm] = useState('');
+            const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+            const textareaRef = useRef(null);
+
+            useEffect(() => {
+                if (!isOpen) return;
+                setConfirmDeleteId(null);
+                setSearchTerm('');
+
+                if (initialMode === 'edit' && initialTargetId && initialTargetId !== 'default') {
+                    const target = savedPrompts.find(p => p.id === initialTargetId);
+                    if (target) {
+                        setSelectedViewId(target.id);
+                        setNameInput(target.name);
+                        setContentInput(initialDraftContent || target.content);
+                        return;
+                    }
+                }
+                if (initialMode === 'manage') {
+                    const activeSaved = savedPrompts.find(p => p.id === activePromptId);
+                    if (activeSaved) {
+                        setSelectedViewId(activeSaved.id);
+                        setNameInput(activeSaved.name);
+                        setContentInput(activeSaved.content);
+                        return;
+                    }
+                    setSelectedViewId('default');
+                    setNameInput('');
+                    setContentInput('');
+                    return;
+                }
+                setSelectedViewId('new');
+                setNameInput('');
+                setContentInput(initialDraftContent || '');
+            }, [isOpen, initialMode, initialTargetId, initialDraftContent]);
+
+            useEffect(() => {
+                if (!isOpen) return;
+                const onKeyDown = (e) => {
+                    if (e.key === 'Escape') onClose();
+                };
+                window.addEventListener('keydown', onKeyDown);
+                return () => window.removeEventListener('keydown', onKeyDown);
+            }, [isOpen, onClose]);
+
+            if (!isOpen) return null;
+
+            const filteredPrompts = searchTerm.trim()
+                ? savedPrompts.filter(p => {
+                    const q = searchTerm.trim().toLowerCase();
+                    return p.name.toLowerCase().includes(q) || p.content.toLowerCase().includes(q);
+                })
+                : savedPrompts;
+
+            const isCreatingNew = selectedViewId === 'new';
+            const isViewingDefault = selectedViewId === 'default';
+            const editingPrompt = (!isCreatingNew && !isViewingDefault)
+                ? savedPrompts.find(p => p.id === selectedViewId) || null
+                : null;
+
+            const startCreateNew = (prefillName = '', prefillContent = '') => {
+                setSelectedViewId('new');
+                setNameInput(prefillName);
+                setContentInput(prefillContent);
+                setConfirmDeleteId(null);
+            };
+
+            const selectListItem = (item) => {
+                setConfirmDeleteId(null);
+                if (item === 'default') {
+                    setSelectedViewId('default');
+                    return;
+                }
+                setSelectedViewId(item.id);
+                setNameInput(item.name);
+                setContentInput(item.content);
+            };
+
+            const insertContentPlaceholder = () => {
+                const token = '{{content}}';
+                const el = textareaRef.current;
+                if (!el) {
+                    setContentInput(prev => (prev ? `${prev}\n\n${token}` : token));
+                    return;
+                }
+                const start = el.selectionStart ?? contentInput.length;
+                const end = el.selectionEnd ?? contentInput.length;
+                const next = contentInput.slice(0, start) + token + contentInput.slice(end);
+                setContentInput(next);
+                setTimeout(() => {
+                    el.focus();
+                    const caret = start + token.length;
+                    el.setSelectionRange(caret, caret);
+                }, 0);
+            };
+
+            const handleSubmit = (applyNow) => {
+                const cleanName = nameInput.trim();
+                const cleanContent = contentInput.trim();
+                if (!cleanName) {
+                    showToast('Vui lòng nhập tên Prompt để dễ tìm lại lần sau.', 'error');
+                    return;
+                }
+                if (!cleanContent) {
+                    showToast('Vui lòng nhập nội dung hướng dẫn cho AI.', 'error');
+                    return;
+                }
+                const saved = onSavePrompt({
+                    id: editingPrompt ? editingPrompt.id : null,
+                    name: cleanName,
+                    content: cleanContent,
+                    applyNow
+                });
+                if (saved) {
+                    if (applyNow) {
+                        onClose();
+                    } else {
+                        setSelectedViewId(saved.id);
+                        setNameInput(saved.name);
+                        setContentInput(saved.content);
+                    }
+                }
+            };
+
+            const handleConfirmDelete = (id) => {
+                onDeletePrompt(id);
+                setConfirmDeleteId(null);
+                setSelectedViewId('new');
+                setNameInput('');
+                setContentInput('');
+            };
+
+            return (
+                <div
+                    className="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5 bg-slate-950/55 backdrop-blur-xs"
+                    onClick={onClose}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="prompt-library-title"
+                >
+                    <div
+                        className="w-full max-w-4xl max-h-[90dvh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+                        onClick={e => e.stopPropagation()}
+                    >
+                        {/* Modal Header */}
+                        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex-shrink-0">
+                            <div className="min-w-0">
+                                <h2 id="prompt-library-title" className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+                                    Thư viện Prompt AI
+                                </h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                    Tạo, lưu và dùng lại nhiều mẫu prompt viết bài cho từng dòng sản phẩm hoặc hội nhóm
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                aria-label="Đóng thư viện Prompt"
+                                className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex-shrink-0"
+                            >
+                                <span className="material-symbols-outlined text-[20px]">close</span>
+                            </button>
+                        </div>
+
+                        {/* Modal Body: 2-pane responsive layout */}
+                        <div className="grid grid-cols-1 md:grid-cols-12 flex-1 min-h-0 overflow-y-auto md:overflow-hidden">
+                            {/* Left Pane: Saved Prompts List */}
+                            <div className="md:col-span-5 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 flex flex-col bg-slate-50/70 dark:bg-slate-950/40 md:min-h-0">
+                                <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 flex flex-col gap-2.5 flex-shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => startCreateNew('', '')}
+                                        className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                                    >
+                                        <span className="material-symbols-outlined text-[17px]">add</span>
+                                        <span>Thêm Prompt mới</span>
+                                    </button>
+                                    {savedPrompts.length >= 3 && (
+                                        <div className="relative">
+                                            <span className="material-symbols-outlined text-[16px] text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">search</span>
+                                            <input
+                                                type="text"
+                                                value={searchTerm}
+                                                onChange={e => setSearchTerm(e.target.value)}
+                                                placeholder="Tìm nhanh prompt đã lưu..."
+                                                className="w-full pl-9 pr-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:border-primary outline-none"
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div className="p-3 space-y-1.5 md:flex-1 md:overflow-y-auto max-h-56 md:max-h-none overflow-y-auto">
+                                    {/* Built-in Default Prompt */}
+                                    <button
+                                        type="button"
+                                        onClick={() => selectListItem('default')}
+                                        className={`w-full text-left px-3.5 py-3 rounded-xl border transition-colors ${
+                                            isViewingDefault
+                                                ? 'bg-white dark:bg-slate-800 border-primary/60 text-slate-900 dark:text-white'
+                                                : 'bg-transparent border-transparent hover:bg-white/80 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-xs font-semibold truncate">Mặc định hệ thống</span>
+                                            {activePromptId === 'default' && (
+                                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
+                                                    Đang dùng
+                                                </span>
+                                            )}
+                                        </div>
+                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+                                            Chống spam đa góc viết · Giữ 100% thông tin thật
+                                        </p>
+                                    </button>
+
+                                    <div className="pt-2 pb-1 px-1 flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                        <span>Prompt đã lưu</span>
+                                        <span className="tabular-nums">{savedPrompts.length}</span>
+                                    </div>
+
+                                    {savedPrompts.length === 0 ? (
+                                        <div className="px-3.5 py-6 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
+                                            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Chưa có prompt nào được lưu</p>
+                                            <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1 leading-relaxed">
+                                                Nhập prompt ở khung bên cạnh và bấm lưu để dùng lại cho những lần sau.
+                                            </p>
+                                        </div>
+                                    ) : filteredPrompts.length === 0 ? (
+                                        <div className="px-3.5 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                                            Không tìm thấy prompt khớp với "{searchTerm}".
+                                        </div>
+                                    ) : (
+                                        filteredPrompts.map(item => {
+                                            const isSelected = selectedViewId === item.id;
+                                            const isActive = activePromptId === item.id;
+                                            return (
+                                                <div
+                                                    key={item.id}
+                                                    className={`group rounded-xl border transition-colors ${
+                                                        isSelected
+                                                            ? 'bg-white dark:bg-slate-800 border-primary/60'
+                                                            : 'bg-transparent border-transparent hover:bg-white/80 dark:hover:bg-slate-800/60'
+                                                    }`}
+                                                >
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => selectListItem(item)}
+                                                        className="w-full text-left px-3.5 py-3"
+                                                    >
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                                                {item.name}
+                                                            </span>
+                                                            {isActive && (
+                                                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
+                                                                    Đang dùng
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+                                                            {item.content.replace(/\s+/g, ' ').trim()}
+                                                        </p>
+                                                    </button>
+                                                </div>
+                                            );
+                                        })
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Right Pane: Editor / Preview */}
+                            <div className="md:col-span-7 p-4 sm:p-5 flex flex-col gap-4 md:overflow-y-auto">
+                                {isViewingDefault ? (
+                                    <>
+                                        <div className="flex items-center justify-between gap-3">
+                                            <div>
+                                                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Prompt mặc định hệ thống</h3>
+                                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                                    Tự động cân bằng bố cục sạch đẹp và không bịa thêm thông tin liên hệ.
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="flex-1 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto">
+                                            {defaultPrompt}
+                                        </div>
+                                        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                                            <button
+                                                type="button"
+                                                onClick={() => startCreateNew('Bản sao mặc định', defaultPrompt)}
+                                                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                                            >
+                                                Tạo bản sao để chỉnh sửa
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    onSelectPrompt('default');
+                                                    onClose();
+                                                }}
+                                                className="min-h-[40px] px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                                            >
+                                                {activePromptId === 'default' ? 'Đang áp dụng mặc định' : 'Áp dụng Prompt mặc định'}
+                                            </button>
+                                        </div>
+                                    </>
+                                ) : (
+                                    <>
+                                        <div className="flex items-center justify-between gap-3">
+                                            <div>
+                                                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                                                    {isCreatingNew ? 'Tạo & lưu Prompt mới' : 'Chỉnh sửa Prompt đã lưu'}
+                                                </h3>
+                                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                                    {isCreatingNew
+                                                        ? 'Đặt tên ngắn gọn để lần sau chọn dùng lại trong 1 cú nhấp.'
+                                                        : 'Mọi thay đổi sẽ tự động lưu lại cho các lần đăng bài tiếp theo.'}
+                                                </p>
+                                            </div>
+                                            {editingPrompt && activePromptId !== editingPrompt.id && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        onSelectPrompt(editingPrompt.id);
+                                                        onClose();
+                                                    }}
+                                                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-primary/30 text-primary hover:bg-primary/5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                                                >
+                                                    Chọn dùng ngay
+                                                </button>
+                                            )}
+                                        </div>
+
+                                        <div className="flex flex-col gap-1.5">
+                                            <label htmlFor="prompt-name-input" className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                                Tên Prompt
+                                            </label>
+                                            <input
+                                                id="prompt-name-input"
+                                                type="text"
+                                                maxLength={80}
+                                                value={nameInput}
+                                                onChange={e => setNameInput(e.target.value)}
+                                                placeholder="Ví dụ: Chốt đơn mỹ phẩm, Review đồ gia dụng, Chia sẻ nhẹ nhàng..."
+                                                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                                            />
+                                        </div>
+
+                                        {isCreatingNew && !contentInput.trim() && (
+                                            <div className="flex flex-col gap-1.5">
+                                                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                                    Hoặc chọn nhanh mẫu khởi đầu để chỉnh theo ý bạn:
+                                                </span>
+                                                <div className="flex flex-wrap gap-2">
+                                                    {PROMPT_QUICK_TEMPLATES.map((tpl) => (
+                                                        <button
+                                                            key={tpl.label}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (!nameInput.trim()) setNameInput(tpl.name);
+                                                                setContentInput(tpl.content);
+                                                            }}
+                                                            className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+                                                        >
+                                                            + {tpl.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        <div className="flex flex-col gap-1.5 flex-1">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <label htmlFor="prompt-content-textarea" className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                                    Nội dung yêu cầu cho AI
+                                                </label>
+                                                <button
+                                                    type="button"
+                                                    onClick={insertContentPlaceholder}
+                                                    className="text-[11px] font-semibold text-primary hover:underline whitespace-nowrap"
+                                                >
+                                                    + Chèn {'{{content}}'}
+                                                </button>
+                                            </div>
+                                            <textarea
+                                                ref={textareaRef}
+                                                id="prompt-content-textarea"
+                                                value={contentInput}
+                                                onChange={e => setContentInput(e.target.value)}
+                                                rows={7}
+                                                placeholder="Viết yêu cầu chi tiết cho AI (giọng văn, đối tượng đọc, cách mở bài, kêu gọi tương tác...). Hệ thống sẽ tự đưa nội dung bài gốc của bạn vào để AI viết lại."
+                                                className="w-full flex-1 min-h-[168px] px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-[13px] leading-relaxed text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none resize-y"
+                                            />
+                                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                Mẹo: Không bắt buộc nhập <span className="font-mono text-slate-700 dark:text-slate-300">{'{{content}}'}</span> — nếu để trống biến này, AI sẽ tự động nối nội dung bài viết của bạn vào cuối prompt.
+                                            </p>
+                                        </div>
+
+                                        {/* Footer Actions */}
+                                        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+                                            <div>
+                                                {editingPrompt && (
+                                                    confirmDeleteId === editingPrompt.id ? (
+                                                        <div className="flex items-center gap-2">
+                                                            <span className="text-xs font-medium text-rose-600 dark:text-rose-400">Xóa prompt này?</span>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleConfirmDelete(editingPrompt.id)}
+                                                                className="min-h-[36px] px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                                                            >
+                                                                Xác nhận xóa
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setConfirmDeleteId(null)}
+                                                                className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                                                            >
+                                                                Hủy
+                                                            </button>
+                                                        </div>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setConfirmDeleteId(editingPrompt.id)}
+                                                            className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                                                        >
+                                                            <span className="material-symbols-outlined text-[16px]">delete</span>
+                                                            <span>Xóa</span>
+                                                        </button>
+                                                    )
+                                                )}
+                                            </div>
+
+                                            <div className="flex items-center gap-2 ml-auto">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleSubmit(false)}
+                                                    className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                                                >
+                                                    {isCreatingNew ? 'Chỉ lưu' : 'Lưu thay đổi'}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleSubmit(true)}
+                                                    className="min-h-[40px] px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                                >
+                                                    <span className="material-symbols-outlined text-[16px]">check</span>
+                                                    <span>{isCreatingNew ? 'Lưu & Áp dụng' : 'Lưu & Dùng ngay'}</span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        function SettingsAI({ model, setModel, writingStyle, setWritingStyle, customPrompt, setCustomPrompt, defaultPrompt, savedPrompts = [], activePromptId = 'default', onSelectPrompt, onOpenPromptModal, onSavePrompt, t, addLog, showToast }) {
             const [isTesting, setIsTesting] = useState(false);
             const [showPromptEditor, setShowPromptEditor] = useState(false);
+
+            const activeSavedPrompt = savedPrompts.find(p => p.id === activePromptId) || null;
+            const hasUnsavedDiff = activeSavedPrompt
+                ? customPrompt.trim() !== activeSavedPrompt.content.trim()
+                : customPrompt.trim() !== defaultPrompt.trim();
 
             return (
                 <div className="bg-card-light dark:bg-slate-800 rounded-2xl sm:rounded-3xl shadow-card ring-1 ring-border-light/50 p-4 sm:p-6 relative overflow-hidden group hover:shadow-soft transition-shadow duration-300">
@@ -720,27 +1235,94 @@
                         </div>
                     </div>
 
-                    <div className="mb-4 pt-3 border-t border-border-light/50">
-                        <div className="flex items-center justify-between mb-1.5">
+                    <div className="mb-4 pt-3 border-t border-border-light/50 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                            <label htmlFor="settings-saved-prompt-select" className="text-xs font-semibold text-text-secondary">
+                                Prompt viết lại AI
+                            </label>
+                            <button
+                                type="button"
+                                onClick={() => onOpenPromptModal && onOpenPromptModal('create', null, '')}
+                                className="text-xs font-semibold text-primary hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                                <span className="material-symbols-outlined text-[15px]">add_circle</span>
+                                <span>Thêm &amp; lưu Prompt</span>
+                            </button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <select
+                                id="settings-saved-prompt-select"
+                                value={activeSavedPrompt ? activeSavedPrompt.id : 'default'}
+                                onChange={e => onSelectPrompt && onSelectPrompt(e.target.value)}
+                                className="flex-1 min-w-0 px-3 py-2 bg-white dark:bg-slate-900 border border-border-light dark:border-slate-700 rounded-xl text-xs font-medium text-text-main dark:text-gray-200 focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 outline-none cursor-pointer"
+                            >
+                                <option value="default">Mặc định hệ thống</option>
+                                {savedPrompts.map(p => (
+                                    <option key={p.id} value={p.id}>{p.name}</option>
+                                ))}
+                            </select>
+                            <button
+                                type="button"
+                                onClick={() => onOpenPromptModal && onOpenPromptModal('manage', activeSavedPrompt ? activeSavedPrompt.id : null, '')}
+                                title="Mở thư viện Prompt đã lưu"
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-border-light dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-text-secondary hover:text-primary hover:border-primary/40 transition-colors whitespace-nowrap shrink-0 tabular-nums"
+                            >
+                                Thư viện ({savedPrompts.length})
+                            </button>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
                             <button
                                 type="button"
                                 onClick={() => setShowPromptEditor(!showPromptEditor)}
                                 className="text-xs font-semibold text-purple-600 dark:text-purple-400 hover:underline flex items-center gap-1"
                             >
                                 <span className="material-symbols-outlined text-[15px]">tune</span>
-                                {showPromptEditor ? 'Ẩn Prompt tùy chỉnh' : 'Tùy chỉnh Prompt viết lại'}
+                                {showPromptEditor ? 'Ẩn nội dung Prompt' : 'Xem / sửa nhanh Prompt'}
                             </button>
                             {showPromptEditor && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setCustomPrompt(defaultPrompt);
-                                        showToast('Đã khôi phục Prompt mặc định', 'info');
-                                    }}
-                                    className="text-[10px] font-semibold text-text-secondary hover:text-primary"
-                                >
-                                    Mặc định
-                                </button>
+                                <div className="flex items-center gap-2.5">
+                                    {activeSavedPrompt && hasUnsavedDiff && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (onSavePrompt && customPrompt.trim()) {
+                                                    onSavePrompt({
+                                                        id: activeSavedPrompt.id,
+                                                        name: activeSavedPrompt.name,
+                                                        content: customPrompt.trim(),
+                                                        applyNow: true
+                                                    });
+                                                }
+                                            }}
+                                            className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                                        >
+                                            Cập nhật
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => onOpenPromptModal && onOpenPromptModal('create', null, customPrompt)}
+                                        className="text-[11px] font-semibold text-primary hover:underline whitespace-nowrap"
+                                    >
+                                        Lưu thành mới
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (onSelectPrompt) {
+                                                onSelectPrompt('default');
+                                            } else {
+                                                setCustomPrompt(defaultPrompt);
+                                                showToast('Đã khôi phục Prompt mặc định', 'info');
+                                            }
+                                        }}
+                                        className="text-[11px] font-semibold text-text-secondary hover:text-primary whitespace-nowrap"
+                                    >
+                                        Mặc định
+                                    </button>
+                                </div>
                             )}
                         </div>
                         {showPromptEditor && (
@@ -749,7 +1331,7 @@
                                 onChange={e => setCustomPrompt(e.target.value)}
                                 rows={4}
                                 className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-border-light dark:border-slate-700 rounded-xl text-[11px] font-mono text-text-main dark:text-gray-200 focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 outline-none"
-                                placeholder="Dùng {{content}} làm vị trí nội dung gốc..."
+                                placeholder="Nhập hướng dẫn cho AI... (có thể dùng {{content}} làm vị trí nội dung gốc)"
                             />
                         )}
                     </div>
@@ -1100,6 +1682,16 @@ NGUYÊN TẮC CẤM TUYỆT ĐỐI:
 Input:
 {{content}}`;
             const [customPrompt, setCustomPrompt] = useState(() => storage.get('ai_custom_prompt', defaultPrompt));
+            const customPromptRef = useRef(customPrompt);
+            useEffect(() => { customPromptRef.current = customPrompt; }, [customPrompt]);
+            const [savedPrompts, setSavedPrompts] = useState(() => {
+                const raw = storage.get('ai_saved_prompts', []);
+                return Array.isArray(raw)
+                    ? raw.filter(p => p && typeof p.id === 'string' && typeof p.name === 'string' && typeof p.content === 'string')
+                    : [];
+            });
+            const [activePromptId, setActivePromptId] = useState(() => storage.get('ai_active_prompt_id', 'default'));
+            const [promptModalState, setPromptModalState] = useState({ open: false, mode: 'create', targetId: null, draftContent: '' });
             const [writingStyle, setWritingStyle] = useState(() => storage.get('ai_writing_style', 'auto'));
             const [isGeneratingVariations, setIsGeneratingVariations] = useState(false);
             const [toasts, setToasts] = useState([]);
@@ -1686,7 +2278,28 @@ Input:
                     });
             }, [collections, googleUser]);
 
-            // Load user settings (collections, gemini_model) from RTDB on login/mount BEFORE allowing writes
+            // Sync Saved AI Prompts to Local Storage and Firebase RTDB (only after initial load)
+            useEffect(() => {
+                storage.set('ai_saved_prompts', savedPrompts);
+                if (!googleUser || !googleUser.sub || !googleUser.isFirebaseAuth || !rtdb || !auth?.currentUser || !userSettingsLoadedRef.current) return;
+
+                rtdb.ref('users/' + googleUser.sub + '/ai_saved_prompts').set(savedPrompts)
+                    .catch(e => {
+                        console.warn('RTDB ai_saved_prompts set warning:', e.message);
+                    });
+            }, [savedPrompts, googleUser]);
+
+            useEffect(() => {
+                storage.set('ai_active_prompt_id', activePromptId);
+                if (!googleUser || !googleUser.sub || !googleUser.isFirebaseAuth || !rtdb || !auth?.currentUser || !userSettingsLoadedRef.current) return;
+
+                rtdb.ref('users/' + googleUser.sub + '/ai_active_prompt_id').set(activePromptId)
+                    .catch(e => {
+                        console.warn('RTDB ai_active_prompt_id set warning:', e.message);
+                    });
+            }, [activePromptId, googleUser]);
+
+            // Load user settings (collections, gemini_model, saved prompts) from RTDB on login/mount BEFORE allowing writes
             useEffect(() => {
                 userSettingsLoadedRef.current = false;
                 if (!googleUser || !googleUser.sub || !googleUser.isFirebaseAuth || !rtdb || !auth?.currentUser) {
@@ -1698,11 +2311,15 @@ Input:
 
                 const modelRef = rtdb.ref('users/' + googleUser.sub + '/gemini_model');
                 const collectionsRef = rtdb.ref('users/' + googleUser.sub + '/favorite_group_collections');
+                const promptsRef = rtdb.ref('users/' + googleUser.sub + '/ai_saved_prompts');
+                const activePromptRef = rtdb.ref('users/' + googleUser.sub + '/ai_active_prompt_id');
 
                 Promise.all([
                     modelRef.once('value').catch(() => null),
-                    collectionsRef.once('value').catch(() => null)
-                ]).then(([modelSnap, colSnap]) => {
+                    collectionsRef.once('value').catch(() => null),
+                    promptsRef.once('value').catch(() => null),
+                    activePromptRef.once('value').catch(() => null)
+                ]).then(([modelSnap, colSnap, promptsSnap, activePromptSnap]) => {
                     if (!active) return;
 
                     if (modelSnap && modelSnap.val() !== null) {
@@ -1716,6 +2333,31 @@ Input:
                         const val = colSnap.val();
                         setCollections(Array.isArray(val) ? val : []);
                         storage.set('favorite_group_collections', Array.isArray(val) ? val : []);
+                    }
+
+                    let loadedPrompts = null;
+                    if (promptsSnap && promptsSnap.val() !== null) {
+                        const val = promptsSnap.val();
+                        loadedPrompts = Array.isArray(val)
+                            ? val.filter(p => p && typeof p.id === 'string' && typeof p.name === 'string' && typeof p.content === 'string')
+                            : [];
+                        setSavedPrompts(loadedPrompts);
+                        storage.set('ai_saved_prompts', loadedPrompts);
+                    }
+
+                    if (activePromptSnap && activePromptSnap.val() !== null) {
+                        const remoteActiveId = String(activePromptSnap.val() || 'default');
+                        const listToSearch = loadedPrompts || savedPrompts;
+                        const matched = listToSearch.find(p => p.id === remoteActiveId);
+                        if (matched) {
+                            setActivePromptId(matched.id);
+                            setCustomPrompt(matched.content);
+                            storage.set('ai_active_prompt_id', matched.id);
+                            storage.set('ai_custom_prompt', matched.content);
+                        } else if (remoteActiveId === 'default') {
+                            setActivePromptId('default');
+                            storage.set('ai_active_prompt_id', 'default');
+                        }
                     }
 
                     userSettingsLoadedRef.current = true;
@@ -1735,15 +2377,15 @@ Input:
             useEffect(() => { imageDB.save(images); }, [images]);
 
             useEffect(() => {
-                // Auto-upgrade legacy default prompts (including old 5-block prompt that could trigger fake Hotline/Zalo)
+                // Auto-upgrade ONLY known legacy default prompts (never overwrite user's saved custom prompts)
                 const saved = storage.get('ai_custom_prompt', '');
-                if (
+                const savedActiveId = storage.get('ai_active_prompt_id', 'default');
+                const isKnownLegacyDefault =
                     saved &&
                     (saved.includes('QUY TẮC HARDCORE') ||
                         saved.includes('BẮT BUỘC TRÌNH BÀY THEO 5 PHẦN TÁCH BIỆT BẰNG DÒNG TRỐNG') ||
-                        saved.includes('CẤU TRÚC CHUẨN 5 KHỐI') ||
-                        (!saved.includes('XUỐNG DÒNG RIÊNG') && !saved.includes('xuống dòng')))
-                ) {
+                        saved.includes('CẤU TRÚC CHUẨN 5 KHỐI'));
+                if (isKnownLegacyDefault && savedActiveId === 'default') {
                     storage.set('ai_custom_prompt', defaultPrompt);
                     setCustomPrompt(defaultPrompt);
                 }
@@ -3337,6 +3979,71 @@ Input:
                 return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
             };
 
+            const openPromptModal = useCallback((mode = 'create', targetId = null, draftContent = '') => {
+                setPromptModalState({ open: true, mode, targetId, draftContent });
+            }, []);
+
+            const handleSelectSavedPrompt = useCallback((promptId) => {
+                if (!promptId || promptId === 'default') {
+                    setActivePromptId('default');
+                    setCustomPrompt(defaultPrompt);
+                    showToast('Đang dùng Prompt mặc định hệ thống', 'info');
+                    return;
+                }
+                const target = savedPrompts.find(p => p.id === promptId);
+                if (!target) return;
+                setActivePromptId(target.id);
+                setCustomPrompt(target.content);
+                showToast(`Đã chọn Prompt "${target.name}"`, 'success');
+            }, [savedPrompts, defaultPrompt, showToast]);
+
+            const handleSavePrompt = useCallback(({ id = null, name, content: promptText, applyNow = true }) => {
+                const cleanName = (name || '').trim();
+                const cleanContent = (promptText || '').trim();
+                if (!cleanName || !cleanContent) return null;
+
+                const nowIso = new Date().toISOString();
+                if (id) {
+                    const updatedItem = { id, name: cleanName, content: cleanContent, updatedAt: nowIso };
+                    setSavedPrompts(prev => prev.map(p => (p.id === id ? { ...p, ...updatedItem } : p)));
+                    if (applyNow || activePromptId === id) {
+                        setActivePromptId(id);
+                        setCustomPrompt(cleanContent);
+                    }
+                    showToast(`Đã cập nhật Prompt "${cleanName}"`, 'success');
+                    return updatedItem;
+                }
+
+                const newItem = {
+                    id: 'prompt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+                    name: cleanName,
+                    content: cleanContent,
+                    createdAt: nowIso,
+                    updatedAt: nowIso
+                };
+                setSavedPrompts(prev => [newItem, ...prev]);
+                if (applyNow) {
+                    setActivePromptId(newItem.id);
+                    setCustomPrompt(newItem.content);
+                    showToast(`Đã lưu và áp dụng Prompt "${cleanName}"`, 'success');
+                } else {
+                    showToast(`Đã lưu Prompt "${cleanName}" vào thư viện`, 'success');
+                }
+                return newItem;
+            }, [activePromptId, showToast]);
+
+            const handleDeleteSavedPrompt = useCallback((promptId) => {
+                const target = savedPrompts.find(p => p.id === promptId);
+                setSavedPrompts(prev => prev.filter(p => p.id !== promptId));
+                if (activePromptId === promptId) {
+                    setActivePromptId('default');
+                    setCustomPrompt(defaultPrompt);
+                }
+                if (target) {
+                    showToast(`Đã xóa Prompt "${target.name}"`, 'info');
+                }
+            }, [savedPrompts, activePromptId, defaultPrompt, showToast]);
+
             // Server-side Gemini API to rewrite content with unique copywriting angles & anti-duplication guards
             const rewriteWithGemini = async (text, options = {}) => {
                 if (!text || !text.trim()) {
@@ -3359,7 +4066,7 @@ Input:
                         body: JSON.stringify({
                             content: text,
                             model: requestedModel,
-                            customPrompt: customPrompt,
+                            customPrompt: customPromptRef.current,
                             groupName: groupName,
                             variationIndex: variationIndex,
                             totalVariations: totalVariations,
@@ -4038,6 +4745,10 @@ Input:
                                                                             isGeneratingVariations={isGeneratingVariations}
                                                                             writingStyle={writingStyle}
                                                                             setWritingStyle={setWritingStyle}
+                                                                            savedPrompts={savedPrompts}
+                                                                            activePromptId={activePromptId}
+                                                                            onSelectPrompt={handleSelectSavedPrompt}
+                                                                            onOpenPromptModal={openPromptModal}
                                                                             selectedPage={selectedPage}
                                                                             setSelectedPage={setSelectedPage}
                                                                             fbPages={fbPages}
@@ -4076,7 +4787,12 @@ Input:
                                                                                 setWritingStyle={setWritingStyle} 
                                                                                 customPrompt={customPrompt} 
                                                                                 setCustomPrompt={setCustomPrompt} 
-                                                                                defaultPrompt={defaultPrompt} 
+                                                                                defaultPrompt={defaultPrompt}
+                                                                                savedPrompts={savedPrompts}
+                                                                                activePromptId={activePromptId}
+                                                                                onSelectPrompt={handleSelectSavedPrompt}
+                                                                                onOpenPromptModal={openPromptModal}
+                                                                                onSavePrompt={handleSavePrompt}
                                                                                 t={t} 
                                                                                 addLog={addLog} 
                                                                                 showToast={showToast} 
@@ -4307,6 +5023,20 @@ Input:
                                                         settings={settings}
                                                     />
                                                 )}
+                                                <PromptLibraryModal
+                                                    isOpen={promptModalState.open}
+                                                    onClose={() => setPromptModalState(prev => ({ ...prev, open: false }))}
+                                                    savedPrompts={savedPrompts}
+                                                    activePromptId={activePromptId}
+                                                    defaultPrompt={defaultPrompt}
+                                                    initialMode={promptModalState.mode}
+                                                    initialTargetId={promptModalState.targetId}
+                                                    initialDraftContent={promptModalState.draftContent}
+                                                    onSelectPrompt={handleSelectSavedPrompt}
+                                                    onSavePrompt={handleSavePrompt}
+                                                    onDeletePrompt={handleDeleteSavedPrompt}
+                                                    showToast={showToast}
+                                                />
                                             </main>
                                         </div>
 
@@ -4544,7 +5274,7 @@ Input:
         }
 
 
-        function ContentEditor({ content, onContentChange, onFormatContent, images, onImagesChange, imagesPerPost = 0, setImagesPerPost, shuffleImages = true, setShuffleImages, onRerollImages, onTestAI, spinEnabled, setSpinEnabled, isRewriting, t, fbUser, groups = [], selectedGroups = new Set(), groupVariations = {}, onRegenerateVariations, onRegenerateSingleGroup, isGeneratingVariations = false, writingStyle = 'auto', setWritingStyle, selectedPage, setSelectedPage, fbPages = [], onFetchPages, isFetchingPages = false }) {
+        function ContentEditor({ content, onContentChange, onFormatContent, images, onImagesChange, imagesPerPost = 0, setImagesPerPost, shuffleImages = true, setShuffleImages, onRerollImages, onTestAI, spinEnabled, setSpinEnabled, isRewriting, t, fbUser, groups = [], selectedGroups = new Set(), groupVariations = {}, onRegenerateVariations, onRegenerateSingleGroup, isGeneratingVariations = false, writingStyle = 'auto', setWritingStyle, savedPrompts = [], activePromptId = 'default', onSelectPrompt, onOpenPromptModal, selectedPage, setSelectedPage, fbPages = [], onFetchPages, isFetchingPages = false }) {
             const { showToast } = useContext(AppContext);
             const fileInputRef = useRef(null);
             const [showPreview, setShowPreview] = useState(false);
@@ -5339,6 +6069,57 @@ Input:
                                     </div>
                                 </div>
                             </div>
+
+                            {/* Reusable Prompt Selector & Quick Save Bar */}
+                            {onSelectPrompt && onOpenPromptModal && (
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80">
+                                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                                        <span className="material-symbols-outlined text-[17px] text-slate-500 dark:text-slate-400 flex-shrink-0">description</span>
+                                        <label htmlFor="composer-saved-prompt-select" className="text-xs font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+                                            Prompt AI
+                                        </label>
+                                        <select
+                                            id="composer-saved-prompt-select"
+                                            value={savedPrompts.some(p => p.id === activePromptId) ? activePromptId : 'default'}
+                                            onChange={e => onSelectPrompt(e.target.value)}
+                                            aria-label="Chọn Prompt AI đã lưu"
+                                            className="flex-1 min-w-0 min-h-[38px] sm:min-h-[34px] px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 focus:border-primary outline-none cursor-pointer"
+                                        >
+                                            <option value="default">Mặc định hệ thống</option>
+                                            {savedPrompts.map(p => (
+                                                <option key={p.id} value={p.id}>{p.name}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                        {activePromptId !== 'default' && savedPrompts.some(p => p.id === activePromptId) && (
+                                            <button
+                                                type="button"
+                                                onClick={() => onOpenPromptModal('edit', activePromptId, '')}
+                                                className="min-h-[38px] sm:min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0"
+                                            >
+                                                Sửa
+                                            </button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => onOpenPromptModal('create', null, '')}
+                                            className="flex-1 sm:flex-initial min-h-[38px] sm:min-h-[34px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-primary dark:hover:bg-primary-hover text-white text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                                        >
+                                            <span className="material-symbols-outlined text-[15px]">add</span>
+                                            <span>Thêm Prompt</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => onOpenPromptModal('manage', activePromptId !== 'default' ? activePromptId : null, '')}
+                                            className="min-h-[38px] sm:min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 tabular-nums"
+                                        >
+                                            Đã lưu ({savedPrompts.length})
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
                             {spinEnabled && (
                                 <div className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-purple-50/70 dark:bg-purple-900/20 border border-purple-200/70 dark:border-purple-800/40 text-xs text-purple-900 dark:text-purple-200">
                                     <span className="material-symbols-outlined text-[16px] text-purple-600 dark:text-purple-400 mt-0.5 flex-shrink-0">verified_user</span>
