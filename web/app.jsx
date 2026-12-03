@@ -4312,7 +4312,7 @@ Input:
 
                                         {/* Fixed Mobile Bottom Navigation Bar */}
                                         <nav aria-label="Điều hướng di động" className="lg:hidden fixed bottom-0 inset-x-0 z-50 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-gray-200/90 dark:border-slate-800 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] pb-safe">
-                                            <div className={`grid ${userRole === 'admin' ? 'grid-cols-4' : 'grid-cols-3'} max-w-lg mx-auto px-1.5 pt-1`}>
+                                            <div className="grid grid-cols-3 max-w-lg mx-auto px-1.5 pt-1">
                                                 <a href="/" className={`flex flex-col items-center justify-center gap-0.5 min-h-[50px] rounded-xl text-[11px] font-semibold transition-all ${activePage === 'post' ? 'text-primary bg-primary/10 dark:bg-primary/20' : 'text-gray-500 dark:text-gray-400'}`}>
                                                     <span className="material-symbols-outlined text-[21px]" style={activePage === 'post' ? { fontVariationSettings: '"FILL" 1' } : undefined}>edit_note</span>
                                                     <span className="truncate max-w-full px-1 leading-tight">{t('nav_post')}</span>
@@ -4325,12 +4325,6 @@ Input:
                                                     <span className="material-symbols-outlined text-[21px]" style={activePage === 'subscription' ? { fontVariationSettings: '"FILL" 1' } : undefined}>workspace_premium</span>
                                                     <span className="truncate max-w-full px-1 leading-tight">{t('nav_subscription')}</span>
                                                 </a>
-                                                {userRole === 'admin' && (
-                                                    <a href="/admin" className="flex flex-col items-center justify-center gap-0.5 min-h-[50px] rounded-xl text-[11px] font-semibold text-gray-500 dark:text-gray-400 hover:text-primary transition-all">
-                                                        <span className="material-symbols-outlined text-[21px]">shield</span>
-                                                        <span className="truncate max-w-full px-1 leading-tight">Admin</span>
-                                                    </a>
-                                                )}
                                             </div>
                                         </nav>
                                     </>
@@ -4507,16 +4501,6 @@ Input:
                                                     <span className="material-symbols-outlined text-base text-slate-400">settings</span>
                                                     Cài đặt tài khoản
                                                 </a>
-
-                                                {userRole === 'admin' && (
-                                                    <a 
-                                                        href="/admin" 
-                                                        className="w-full flex items-center gap-2 px-4 py-2.5 text-xs text-blue-600 dark:text-blue-400 hover:bg-blue-50/50 dark:hover:bg-blue-950/20 text-left font-bold transition-all border-t border-slate-100 dark:border-slate-800"
-                                                    >
-                                                        <span className="material-symbols-outlined text-base text-blue-500">shield</span>
-                                                        Trang quản trị (Admin)
-                                                    </a>
-                                                )}
 
                                                 <button
                                                     type="button"

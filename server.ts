@@ -19,6 +19,14 @@ import {
   updateSettings,
 } from './api/_store.ts';
 import {
+  changeClaimedAdminPin,
+  getAdminAuthStatus,
+  getClientIp,
+  requireAdminAuth,
+  setupInitialAdminPin,
+  verifyAdminPinAndIssueToken,
+} from './api/_adminAuth.ts';
+import {
   EXTENSION_FILENAME,
   EXTENSION_VERSION,
   readExtensionZipBuffer,
@@ -117,6 +125,7 @@ app.get('/api/settings', (_req, res) => {
 });
 
 app.put('/api/settings', (req, res) => {
+  if (!requireAdminAuth(req, res)) return;
   res.json(updateSettings((req.body ?? {}) as Record<string, unknown>));
 });
 
@@ -137,24 +146,70 @@ app.post('/api/users/sync', (req, res) => {
   return res.json(merged);
 });
 
-// Admin Users API
-app.get('/api/admin/users', (_req, res) => {
+// Hidden Admin PIN Auth API (4-digit or 6-digit PIN verified strictly on server)
+app.get('/api/admin/auth/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json(getAdminAuthStatus(req));
+});
+
+app.post('/api/admin/auth/setup', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const result = setupInitialAdminPin(body.pin, body.confirmPin);
+  if (!result.ok) {
+    return res.status(result.status).json({ ok: false, error: result.error });
+  }
+  return res.json(result);
+});
+
+app.post('/api/admin/auth/verify', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const result = verifyAdminPinAndIssueToken(body.pin, getClientIp(req));
+  if (!result.ok) {
+    return res.status(result.status).json({
+      ok: false,
+      error: result.error,
+      retryAfterSeconds: result.retryAfterSeconds,
+      remainingAttempts: result.remainingAttempts,
+    });
+  }
+  return res.json(result);
+});
+
+app.post('/api/admin/auth/change-pin', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!requireAdminAuth(req, res)) return;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const result = changeClaimedAdminPin(body.currentPin, body.newPin, body.confirmPin, getClientIp(req));
+  if (!result.ok) {
+    return res.status(result.status).json({ ok: false, error: result.error });
+  }
+  return res.json(result);
+});
+
+// Admin Users API (protected by verified Admin PIN Bearer session)
+app.get('/api/admin/users', (req, res) => {
+  if (!requireAdminAuth(req, res)) return;
   res.json(listUsers());
 });
 
 app.post('/api/admin/users/:id/approve', (req, res) => {
+  if (!requireAdminAuth(req, res)) return;
   const user = approveUserSubscription(req.params.id);
   if (!user) return res.status(404).json({ error: 'Không tìm thấy người dùng' });
   return res.json(user);
 });
 
 app.post('/api/admin/users/:id/reject', (req, res) => {
+  if (!requireAdminAuth(req, res)) return;
   const user = rejectUserSubscription(req.params.id);
   if (!user) return res.status(404).json({ error: 'Không tìm thấy người dùng' });
   return res.json(user);
 });
 
 app.put('/api/admin/users/:id', (req, res) => {
+  if (!requireAdminAuth(req, res)) return;
   const user = updateAdminUser(req.params.id, (req.body ?? {}) as Record<string, unknown>);
   if (!user) return res.status(404).json({ error: 'Không tìm thấy người dùng' });
   return res.json(user);

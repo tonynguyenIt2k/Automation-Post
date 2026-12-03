@@ -178,12 +178,142 @@ function StatusText({ status, isAdmin }) {
     );
 }
 
+function PinCodeInput({ length = 6, value = '', onChange, disabled = false, hasError = false, showPin = false, autoFocus = false, onComplete, idPrefix = 'pin' }) {
+    const inputsRef = useRef([]);
+    const digits = Array.from({ length }, (_, idx) => value[idx] || '');
+
+    useEffect(() => {
+        if (autoFocus && inputsRef.current[0]) {
+            const t = setTimeout(() => {
+                if (inputsRef.current[0]) inputsRef.current[0].focus();
+            }, 60);
+            return () => clearTimeout(t);
+        }
+    }, [autoFocus, length]);
+
+    const updateDigits = (nextStr, focusIdx) => {
+        const cleaned = String(nextStr || '').replace(/\D/g, '').slice(0, length);
+        onChange(cleaned);
+        if (typeof focusIdx === 'number' && inputsRef.current[focusIdx]) {
+            inputsRef.current[focusIdx].focus();
+        }
+        if (cleaned.length === length && typeof onComplete === 'function') {
+            onComplete(cleaned);
+        }
+    };
+
+    const handleChange = (idx, raw) => {
+        const onlyDigits = String(raw || '').replace(/\D/g, '');
+        if (!onlyDigits) {
+            const arr = [...digits];
+            arr[idx] = '';
+            updateDigits(arr.join(''));
+            return;
+        }
+        if (onlyDigits.length > 1) {
+            const pasted = onlyDigits.slice(0, length);
+            const nextFocus = Math.min(length - 1, pasted.length);
+            updateDigits(pasted, nextFocus);
+            return;
+        }
+        const arr = [...digits];
+        arr[idx] = onlyDigits[onlyDigits.length - 1];
+        const nextVal = arr.join('');
+        const nextFocus = idx < length - 1 ? idx + 1 : idx;
+        updateDigits(nextVal, nextFocus);
+    };
+
+    const handleKeyDown = (idx, e) => {
+        if (e.key === 'Backspace') {
+            if (digits[idx]) {
+                e.preventDefault();
+                const arr = [...digits];
+                arr[idx] = '';
+                updateDigits(arr.join(''), idx);
+            } else if (idx > 0) {
+                e.preventDefault();
+                const arr = [...digits];
+                arr[idx - 1] = '';
+                updateDigits(arr.join(''), idx - 1);
+            }
+        } else if (e.key === 'ArrowLeft' && idx > 0) {
+            e.preventDefault();
+            if (inputsRef.current[idx - 1]) inputsRef.current[idx - 1].focus();
+        } else if (e.key === 'ArrowRight' && idx < length - 1) {
+            e.preventDefault();
+            if (inputsRef.current[idx + 1]) inputsRef.current[idx + 1].focus();
+        }
+    };
+
+    const handlePaste = (e) => {
+        const text = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+        const cleaned = text.replace(/\D/g, '').slice(0, length);
+        if (cleaned) {
+            e.preventDefault();
+            updateDigits(cleaned, Math.min(length - 1, cleaned.length));
+        }
+    };
+
+    const boxSizeCls = length === 4
+        ? 'w-12 h-14 sm:w-14 sm:h-14 text-xl'
+        : 'w-10 h-12 sm:w-12 sm:h-14 text-lg sm:text-xl';
+
+    return (
+        <div className="flex items-center justify-center gap-2 sm:gap-2.5" onPaste={handlePaste}>
+            {digits.map((digit, idx) => (
+                <input
+                    key={`${idPrefix}-${length}-${idx}`}
+                    ref={(el) => { inputsRef.current[idx] = el; }}
+                    type={showPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="one-time-code"
+                    maxLength={length}
+                    disabled={disabled}
+                    aria-label={`Chữ số thứ ${idx + 1}`}
+                    value={digit}
+                    onChange={(e) => handleChange(idx, e.target.value)}
+                    onKeyDown={(e) => handleKeyDown(idx, e)}
+                    onFocus={(e) => e.target.select()}
+                    className={`${boxSizeCls} text-center font-mono font-bold tabular-nums rounded-xl border transition-all outline-none bg-slate-50 focus:bg-white disabled:opacity-50 ${
+                        hasError
+                            ? 'border-rose-400 text-rose-700 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20'
+                            : digit
+                                ? 'border-slate-900 bg-white text-slate-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20'
+                                : 'border-slate-300 text-slate-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20'
+                    }`}
+                />
+            ))}
+        </div>
+    );
+}
+
 function App() {
     const [adminUser, setAdminUser] = useState(null);
-    const [firebaseReady, setFirebaseReady] = useState(false);
+    const [adminToken, setAdminToken] = useState(null);
+    const adminTokenRef = useRef(null);
+    const [pinAuthStatus, setPinAuthStatus] = useState({
+        loading: true,
+        configured: false,
+        source: 'unconfigured',
+        pinLength: null,
+        canChangePin: true,
+    });
+    const [pinLengthChoice, setPinLengthChoice] = useState(6);
+    const [pinInput, setPinInput] = useState('');
+    const [pinConfirmInput, setPinConfirmInput] = useState('');
+    const [showPinValue, setShowPinValue] = useState(false);
+    const [pinError, setPinError] = useState('');
+    const [pinSubmitting, setPinSubmitting] = useState(false);
+    const [pinLockoutSec, setPinLockoutSec] = useState(0);
+
+    // Settings tab: Change PIN form state
+    const [changeCurrentPin, setChangeCurrentPin] = useState('');
+    const [changeNewPin, setChangeNewPin] = useState('');
+    const [changeConfirmPin, setChangeConfirmPin] = useState('');
+    const [changingPin, setChangingPin] = useState(false);
+
     const [useFirebaseMode, setUseFirebaseMode] = useState(false);
-    const [showDomainHelper, setShowDomainHelper] = useState(false);
-    const [copiedDomain, setCopiedDomain] = useState(false);
     const [users, setUsers] = useState([]);
     const [loading, setLoading] = useState(false);
     const [tab, setTab] = useState('overview');
@@ -236,214 +366,248 @@ function App() {
         }
     }, [settings.appName]);
 
-    // Bootstrap Firebase config & restore local admin session
+    // Keep in-memory token ref synchronized (never stored in localStorage/sessionStorage)
     useEffect(() => {
-        let unsub = null;
-        let cancelled = false;
+        adminTokenRef.current = adminToken;
+    }, [adminToken]);
 
-        const init = async () => {
-            try {
-                const params = new URLSearchParams(window.location.search);
-                const savedLocalAdmin = localStorage.getItem('autopost_local_admin');
-                if (params.get('autostart') === '1' || savedLocalAdmin === 'true') {
-                    setAdminUser({
-                        uid: 'demo-admin-01',
-                        displayName: 'Quản trị viên AutoPost',
-                        email: 'admin@autopost.local',
-                        photoURL: '',
-                        isLocal: true,
-                    });
-                }
-            } catch (e) {}
+    // Lockout countdown timer
+    useEffect(() => {
+        if (pinLockoutSec <= 0) return;
+        const timer = setInterval(() => {
+            setPinLockoutSec((prev) => (prev > 1 ? prev - 1 : 0));
+        }, 1000);
+        return () => clearInterval(timer);
+    }, [pinLockoutSec]);
 
-            const DEFAULT_FIREBASE_CONFIG = {
-                apiKey: 'AIzaSyCvxzc0u0lxvY5JxEIWKOp59pAGb78ocdA',
-                authDomain: 'autopost-8f16e.firebaseapp.com',
-                databaseURL: 'https://autopost-8f16e-default-rtdb.firebaseio.com',
-                projectId: 'autopost-8f16e',
-                storageBucket: 'autopost-8f16e.firebasestorage.app',
-                messagingSenderId: '213973905650',
-                appId: '1:213973905650:web:4875b21b380eda1a2de06b',
-            };
-
-            try {
-                let activeConfig = DEFAULT_FIREBASE_CONFIG;
-                const res = await fetch('/api/firebase-config').catch(() => null);
-                if (res && res.ok) {
-                    const data = await res.json();
-                    if (data.configured && data.config) {
-                        activeConfig = data.config;
-                    } else if (data.configured === false) {
-                        activeConfig = null;
-                    }
-                }
-
-                if (!cancelled && activeConfig && typeof firebase !== 'undefined') {
-                    if (!firebase.apps.length) firebase.initializeApp(activeConfig);
-                    rtdb = firebase.database();
-                    auth = firebase.auth();
-                    setUseFirebaseMode(true);
-
-                    // Handle redirect result for legacy iOS Safari / WKWebView
-                    if (typeof auth.getRedirectResult === 'function') {
-                        auth.getRedirectResult().catch((err) => {
-                            if (err && err.code === 'auth/unauthorized-domain') {
-                                setShowDomainHelper(true);
-                                showToast('Tên miền chưa được cấp quyền trong Firebase autopost-8f16e.', 'error');
-                            }
-                        });
-                    }
-
-                    unsub = auth.onAuthStateChanged((user) => {
-                        if (user) {
-                            setLoading(true);
-                            rtdb.ref('users/' + user.uid).once('value').then((snapshot) => {
-                                const val = snapshot.val();
-                                const providerData = Array.isArray(user.providerData) ? user.providerData : [];
-                                const isHardcodedAdmin =
-                                    ADMIN_UIDS.indexOf(user.uid) !== -1 ||
-                                    providerData.some((p) => p && ADMIN_UIDS.indexOf(p.uid) !== -1) ||
-                                    (user.email && ADMIN_EMAILS.indexOf(user.email.toLowerCase()) !== -1);
-
-                                if ((val && val.role === 'admin') || isHardcodedAdmin) {
-                                    if (isHardcodedAdmin && (!val || val.role !== 'admin')) {
-                                        rtdb.ref('users/' + user.uid + '/role').set('admin').catch(() => {});
-                                    }
-                                    const existingSub = (val && val.subscription) || {};
-                                    if (
-                                        existingSub.plan !== 'pro' ||
-                                        existingSub.status !== 'active' ||
-                                        existingSub.expiresAt !== null ||
-                                        !existingSub.isLifetime
-                                    ) {
-                                        rtdb.ref('users/' + user.uid + '/subscription').set({
-                                            ...existingSub,
-                                            plan: 'pro',
-                                            status: 'active',
-                                            expiresAt: null,
-                                            isLifetime: true,
-                                            pendingPlan: null,
-                                            pendingMonths: null,
-                                            history: Array.isArray(existingSub.history) ? existingSub.history : [],
-                                        }).catch(() => {});
-                                    }
-                                    setAdminUser(user);
-                                } else {
-                                    showToast('Tài khoản của bạn không có quyền truy cập trang quản trị.', 'error');
-                                    auth.signOut();
-                                    setAdminUser(null);
-                                }
-                                setLoading(false);
-                            }).catch((err) => {
-                                console.error(err);
-                                showToast('Lỗi kiểm tra quyền hạn cơ sở dữ liệu.', 'error');
-                                setLoading(false);
-                            });
-                        }
-                    });
-                }
-            } catch (err) {
-                console.warn('Firebase config check skipped:', err);
-            } finally {
-                if (!cancelled) setFirebaseReady(true);
-            }
-        };
-
-        init();
-        return () => {
-            cancelled = true;
-            if (typeof unsub === 'function') unsub();
-        };
+    const lockAdminPortal = useCallback((message) => {
+        adminTokenRef.current = null;
+        setAdminToken(null);
+        setAdminUser(null);
+        setUsers([]);
+        setPinInput('');
+        setPinConfirmInput('');
+        setShowAdminDropdown(false);
+        if (message) {
+            showToast(message, 'error');
+        }
     }, [showToast]);
 
-    const handleCopyCurrentDomain = () => {
-        const host = window.location.hostname || window.location.host;
-        const done = () => {
-            setCopiedDomain(true);
-            showToast('Đã sao chép tên miền: ' + host, 'success');
-            setTimeout(() => setCopiedDomain(false), 2000);
+    const adminFetch = useCallback(async (url, options = {}) => {
+        const token = adminTokenRef.current;
+        const headers = {
+            ...(options.headers || {}),
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
         };
-        const fallbackCopy = () => {
-            const ta = document.createElement('textarea');
-            ta.value = host;
-            ta.setAttribute('readonly', '');
-            ta.style.position = 'fixed';
-            ta.style.top = '0';
-            ta.style.left = '0';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.focus();
-            ta.select();
-            try { ta.setSelectionRange(0, host.length); } catch (e) {}
-            try { document.execCommand('copy'); } catch (e) {}
-            document.body.removeChild(ta);
-            done();
-        };
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(host).then(done).catch(fallbackCopy);
-        } else {
-            fallbackCopy();
+        const res = await fetch(url, { ...options, headers });
+        if (res.status === 401) {
+            lockAdminPortal('Phiên quản trị đã hết hạn. Vui lòng nhập lại mã PIN.');
+            throw new Error('Phiên quản trị không hợp lệ');
         }
-    };
+        return res;
+    }, [lockAdminPortal]);
 
-    const handleLogin = async () => {
-        if (!auth) {
-            showToast('Firebase Google Auth chưa sẵn sàng — hãy dùng đăng nhập Local / Demo bên dưới.', 'error');
+    // Check hidden admin PIN configuration status & load public branding
+    useEffect(() => {
+        let cancelled = false;
+        // Remove any legacy insecure localStorage bypass flag if present
+        try { localStorage.removeItem('autopost_local_admin'); } catch (e) {}
+
+        const bootstrap = async () => {
+            try {
+                const [statusRes, settingsRes] = await Promise.all([
+                    fetch('/api/admin/auth/status', { cache: 'no-store' }).catch(() => null),
+                    fetch('/api/settings', { cache: 'no-store' }).catch(() => null),
+                ]);
+                if (!cancelled && settingsRes && settingsRes.ok) {
+                    const val = await settingsRes.json();
+                    if (val) {
+                        setSettings({
+                            appName: val.appName || 'AutoPost Pro',
+                            logoUrl: val.logoUrl || '',
+                            bankName: val.bankName || 'mbbank',
+                            bankNo: val.bankNo || '',
+                            bankUser: val.bankUser || '',
+                            qrTemplate: val.qrTemplate || '',
+                        });
+                    }
+                }
+                if (!cancelled && statusRes && statusRes.ok) {
+                    const st = await statusRes.json();
+                    const resolvedLen = st.pinLength === 4 || st.pinLength === 6 ? st.pinLength : 6;
+                    setPinLengthChoice(resolvedLen);
+                    setPinAuthStatus({
+                        loading: false,
+                        configured: Boolean(st.configured),
+                        source: st.source || 'unconfigured',
+                        pinLength: st.pinLength === 4 || st.pinLength === 6 ? st.pinLength : null,
+                        canChangePin: st.canChangePin !== false,
+                    });
+                } else if (!cancelled) {
+                    setPinAuthStatus((prev) => ({ ...prev, loading: false }));
+                }
+            } catch (err) {
+                if (!cancelled) {
+                    setPinAuthStatus((prev) => ({ ...prev, loading: false }));
+                }
+            }
+        };
+
+        bootstrap();
+        return () => { cancelled = true; };
+    }, []);
+
+    const handleVerifyPin = useCallback(async (overridePin) => {
+        const candidate = typeof overridePin === 'string' ? overridePin : pinInput;
+        if (pinSubmitting || pinLockoutSec > 0) return;
+        if (!/^(\d{4}|\d{6})$/.test(candidate)) {
+            setPinError('Vui lòng nhập đủ mã PIN gồm 4 chữ số hoặc 6 chữ số.');
             return;
         }
-        const provider = new firebase.auth.GoogleAuthProvider();
+        setPinSubmitting(true);
+        setPinError('');
         try {
-            await auth.signInWithPopup(provider);
-        } catch (e) {
-            const code = (e && e.code) || '';
-            if (code === 'auth/unauthorized-domain') {
-                setShowDomainHelper(true);
-                showToast('Tên miền chưa được cấp quyền trong Firebase autopost-8f16e.', 'error');
-            } else if (
-                window.__IS_IOS_BROWSER__ &&
-                (code === 'auth/popup-blocked' ||
-                    code === 'auth/operation-not-supported-in-this-environment' ||
-                    code === 'auth/popup-closed-by-user')
-            ) {
-                try {
-                    showToast('Đang chuyển hướng đăng nhập Google tương thích iOS...', 'info');
-                    await auth.signInWithRedirect(provider);
-                } catch (redirErr) {
-                    showToast('Lỗi đăng nhập Google: ' + ((redirErr && redirErr.message) || code), 'error');
+            const res = await fetch('/api/admin/auth/verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pin: candidate }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok || !data.token) {
+                if (data.retryAfterSeconds) {
+                    setPinLockoutSec(Number(data.retryAfterSeconds) || 60);
                 }
-            } else {
-                showToast('Lỗi đăng nhập Google: ' + ((e && e.message) || code), 'error');
+                setPinError(data.error || 'Mã PIN không chính xác.');
+                setPinInput('');
+                return;
             }
+            adminTokenRef.current = data.token;
+            setAdminToken(data.token);
+            setAdminUser({
+                uid: 'admin-pin-session',
+                displayName: 'Quản trị viên',
+                email: `Xác thực PIN ${data.pinLength || candidate.length} số`,
+                photoURL: '',
+                isLocal: true,
+            });
+            setPinInput('');
+            setPinError('');
+            showToast('Mở khóa trang quản trị thành công.', 'success');
+        } catch (err) {
+            setPinError('Không thể kết nối máy chủ để xác thực mã PIN.');
+        } finally {
+            setPinSubmitting(false);
+        }
+    }, [pinInput, pinSubmitting, pinLockoutSec, showToast]);
+
+    const handleSetupInitialPin = async (e) => {
+        if (e && e.preventDefault) e.preventDefault();
+        if (pinSubmitting) return;
+        if (pinInput.length !== pinLengthChoice) {
+            setPinError(`Vui lòng nhập đủ ${pinLengthChoice} chữ số cho mã PIN.`);
+            return;
+        }
+        if (pinConfirmInput !== pinInput) {
+            setPinError('Mã PIN xác nhận không khớp. Vui lòng kiểm tra lại.');
+            return;
+        }
+        setPinSubmitting(true);
+        setPinError('');
+        try {
+            const res = await fetch('/api/admin/auth/setup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pin: pinInput, confirmPin: pinConfirmInput }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok || !data.token) {
+                setPinError(data.error || 'Không thể thiết lập mã PIN.');
+                return;
+            }
+            adminTokenRef.current = data.token;
+            setAdminToken(data.token);
+            setPinAuthStatus({
+                loading: false,
+                configured: true,
+                source: 'claimed',
+                pinLength: data.pinLength || pinLengthChoice,
+                canChangePin: true,
+            });
+            setAdminUser({
+                uid: 'admin-pin-session',
+                displayName: 'Quản trị viên',
+                email: `Xác thực PIN ${data.pinLength || pinLengthChoice} số`,
+                photoURL: '',
+                isLocal: true,
+            });
+            setPinInput('');
+            setPinConfirmInput('');
+            showToast(`Đã thiết lập mã PIN ${data.pinLength || pinLengthChoice} số và mở khóa quản trị.`, 'success');
+        } catch (err) {
+            setPinError('Lỗi kết nối máy chủ khi lưu mã PIN.');
+        } finally {
+            setPinSubmitting(false);
         }
     };
 
-    const handleLocalAdminLogin = () => {
-        try { localStorage.setItem('autopost_local_admin', 'true'); } catch (e) {}
-        setAdminUser({
-            uid: 'demo-admin-01',
-            displayName: 'Quản trị viên AutoPost',
-            email: 'admin@autopost.local',
-            photoURL: '',
-            isLocal: true,
-        });
-        showToast('Đã đăng nhập quản trị chế độ cục bộ.', 'success');
+    const handleChangeAdminPin = async (e) => {
+        e.preventDefault();
+        if (changingPin) return;
+        if (!/^(\d{4}|\d{6})$/.test(changeCurrentPin)) {
+            showToast('Mã PIN hiện tại phải gồm 4 hoặc 6 chữ số.', 'error');
+            return;
+        }
+        if (!/^(\d{4}|\d{6})$/.test(changeNewPin)) {
+            showToast('Mã PIN mới phải gồm đúng 4 chữ số hoặc 6 chữ số.', 'error');
+            return;
+        }
+        if (changeNewPin !== changeConfirmPin) {
+            showToast('Mã PIN xác nhận không khớp.', 'error');
+            return;
+        }
+        setChangingPin(true);
+        try {
+            const res = await adminFetch('/api/admin/auth/change-pin', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    currentPin: changeCurrentPin,
+                    newPin: changeNewPin,
+                    confirmPin: changeConfirmPin,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok) {
+                throw new Error(data.error || 'Không thể đổi mã PIN');
+            }
+            setPinAuthStatus((prev) => ({
+                ...prev,
+                pinLength: data.pinLength || (changeNewPin.length === 6 ? 6 : 4),
+            }));
+            setPinLengthChoice(data.pinLength || (changeNewPin.length === 6 ? 6 : 4));
+            setChangeCurrentPin('');
+            setChangeNewPin('');
+            setChangeConfirmPin('');
+            showToast(`Đã cập nhật mã PIN quản trị (${changeNewPin.length} số) thành công.`, 'success');
+        } catch (err) {
+            showToast((err && err.message) || 'Lỗi đổi mã PIN', 'error');
+        } finally {
+            setChangingPin(false);
+        }
     };
 
     const handleSignOut = () => {
-        try { localStorage.removeItem('autopost_local_admin'); } catch (e) {}
-        if (auth && !(adminUser && adminUser.isLocal)) {
-            auth.signOut().catch(() => {});
-        }
-        setAdminUser(null);
-        setShowAdminDropdown(false);
+        lockAdminPortal();
+        showToast('Đã khóa cổng quản trị.', 'info');
     };
 
     const refreshLocalData = useCallback(async () => {
+        if (!adminTokenRef.current) return;
         try {
             setLoading(true);
             const [uRes, sRes] = await Promise.all([
-                fetch('/api/admin/users'),
-                fetch('/api/settings'),
+                adminFetch('/api/admin/users'),
+                fetch('/api/settings', { cache: 'no-store' }),
             ]);
             if (uRes.ok) {
                 const list = await uRes.json();
@@ -468,10 +632,10 @@ function App() {
         } finally {
             setLoading(false);
         }
-    }, [showToast]);
+    }, [adminFetch, showToast]);
 
     useEffect(() => {
-        if (!adminUser) return;
+        if (!adminUser || !adminToken) return;
 
         if (useFirebaseMode && rtdb && !adminUser.isLocal) {
             const settingsRef = rtdb.ref('settings');
@@ -509,7 +673,7 @@ function App() {
         } else {
             refreshLocalData();
         }
-    }, [adminUser, useFirebaseMode, refreshLocalData, showToast]);
+    }, [adminUser, adminToken, useFirebaseMode, refreshLocalData, showToast]);
 
     const normalizedUsers = useMemo(() => {
         return users.map((u) => {
@@ -642,7 +806,7 @@ function App() {
                 };
                 await rtdb.ref('users/' + userId + '/subscription').set(updatedSub);
             } else {
-                const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/approve`, { method: 'POST' });
+                const res = await adminFetch(`/api/admin/users/${encodeURIComponent(userId)}/approve`, { method: 'POST' });
                 if (!res.ok) throw new Error('Không thể duyệt yêu cầu');
                 await refreshLocalData();
             }
@@ -673,7 +837,7 @@ function App() {
                 };
                 await rtdb.ref('users/' + userId + '/subscription').set(updatedSub);
             } else {
-                const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/reject`, { method: 'POST' });
+                const res = await adminFetch(`/api/admin/users/${encodeURIComponent(userId)}/reject`, { method: 'POST' });
                 if (!res.ok) throw new Error('Không thể từ chối yêu cầu');
                 await refreshLocalData();
             }
@@ -759,7 +923,7 @@ function App() {
                 const payload = isBecomingAdmin
                     ? { role: 'admin', plan: 'pro', status: 'active', months: 0 }
                     : { role: 'user', plan: editModal.plan, status: editModal.status, months: safeMonths };
-                const res = await fetch(`/api/admin/users/${encodeURIComponent(editModal.userId)}`, {
+                const res = await adminFetch(`/api/admin/users/${encodeURIComponent(editModal.userId)}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload),
@@ -788,7 +952,7 @@ function App() {
             if (useFirebaseMode && rtdb && !(adminUser && adminUser.isLocal)) {
                 await rtdb.ref('settings').set(settings);
             } else {
-                const res = await fetch('/api/settings', {
+                const res = await adminFetch('/api/settings', {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(settings),
@@ -915,119 +1079,222 @@ function App() {
         </div>
     );
 
-    if (!adminUser) {
+    if (!adminUser || !adminToken) {
+        const isFirstRunSetup = !pinAuthStatus.loading && !pinAuthStatus.configured;
+        const activePinLength = pinAuthStatus.configured && pinAuthStatus.pinLength
+            ? pinAuthStatus.pinLength
+            : pinLengthChoice;
+
         return (
             <div className="min-h-[100dvh] w-full overflow-y-auto bg-slate-50 flex flex-col items-center justify-center p-4 py-8">
-                <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 animate-enter">
-                    <div className="flex items-center gap-3 pb-6 border-b border-slate-200">
-                        <div className="w-11 h-11 rounded-xl bg-slate-900 flex items-center justify-center text-white shrink-0">
-                            <span className="material-symbols-outlined text-[24px]">admin_panel_settings</span>
+                <div className="w-full max-w-md bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-8 shadow-sm animate-enter">
+                    <div className="flex flex-col items-center text-center pb-6 border-b border-slate-100">
+                        <div className="w-12 h-12 rounded-2xl bg-slate-900 flex items-center justify-center text-white mb-3.5">
+                            <span className="material-symbols-outlined text-[24px]">
+                                {isFirstRunSetup ? 'lock_open' : 'lock'}
+                            </span>
                         </div>
-                        <div className="min-w-0">
-                            <h1 className="text-lg font-bold text-slate-900 leading-tight truncate">
-                                {settings.appName || 'AutoPost Pro'}
-                            </h1>
-                            <p className="text-xs text-slate-500 mt-0.5">Cổng quản trị thành viên &amp; doanh thu</p>
-                        </div>
+                        <h1 className="text-lg font-bold text-slate-900 tracking-tight">
+                            {isFirstRunSetup ? 'Thiết lập mã PIN quản trị' : 'Cổng quản trị ẩn'}
+                        </h1>
+                        <p className="text-xs text-slate-500 mt-1 max-w-xs leading-relaxed">
+                            {pinAuthStatus.loading
+                                ? 'Đang kiểm tra trạng thái bảo mật...'
+                                : isFirstRunSetup
+                                    ? 'Tạo mã PIN 4 số hoặc 6 số cho lần truy cập đầu tiên để bảo vệ khu vực quản trị.'
+                                    : `Nhập chính xác mã PIN ${activePinLength} chữ số để mở khóa bảng điều khiển.`}
+                        </p>
                     </div>
 
-                    <div className="py-5 space-y-2.5 text-xs text-slate-600 border-b border-slate-100">
-                        <div className="flex items-start gap-2.5">
-                            <span className="material-symbols-outlined text-[17px] text-blue-600 shrink-0 mt-0.5">shield_person</span>
-                            <span>Chỉ tài khoản có quyền <strong>Admin</strong> mới được phép truy cập bảng điều khiển.</span>
+                    {pinAuthStatus.loading ? (
+                        <div className="py-10 flex flex-col items-center justify-center gap-3 text-slate-400">
+                            <span className="material-symbols-outlined text-[28px] animate-spin">progress_activity</span>
+                            <span className="text-xs font-medium">Đang tải...</span>
                         </div>
-                        <div className="flex items-start gap-2.5">
-                            <span className="material-symbols-outlined text-[17px] text-emerald-600 shrink-0 mt-0.5">all_inclusive</span>
-                            <span>Tài khoản Admin tự động kích hoạt gói <strong>Pro vĩnh viễn</strong>, không cần gia hạn.</span>
-                        </div>
-                    </div>
+                    ) : isFirstRunSetup ? (
+                        <form onSubmit={handleSetupInitialPin} className="pt-5 space-y-5">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-slate-700">Độ dài mã PIN</span>
+                                <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80 gap-1">
+                                    {[4, 6].map((len) => (
+                                        <button
+                                            key={len}
+                                            type="button"
+                                            onClick={() => {
+                                                setPinLengthChoice(len);
+                                                setPinInput('');
+                                                setPinConfirmInput('');
+                                                setPinError('');
+                                            }}
+                                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+                                                pinLengthChoice === len
+                                                    ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/80'
+                                                    : 'text-slate-500 hover:text-slate-800'
+                                            }`}
+                                        >
+                                            {len} số
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
 
-                    <div className="pt-5 space-y-3">
-                        {useFirebaseMode && (
-                            <>
-                                <button
-                                    type="button"
-                                    onClick={handleLogin}
-                                    className="w-full min-h-[46px] flex items-center justify-center gap-2.5 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl transition-colors whitespace-nowrap"
-                                >
-                                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                                        <path fill="#EA4335" d="M12 5.04c1.66 0 3.2.57 4.38 1.69l3.27-3.27C17.67 1.54 14.98 1 12 1 7.35 1 3.37 3.65 1.4 7.56l3.89 3.02C6.21 7.37 8.9 5.04 12 5.04z"/>
-                                        <path fill="#4285F4" d="M23.49 12.27c0-.81-.07-1.59-.2-2.36H12v4.47h6.46c-.28 1.47-1.11 2.71-2.36 3.55l3.66 2.84c2.14-1.97 3.37-4.87 3.37-8.5z"/>
-                                        <path fill="#FBBC05" d="M5.29 14.54a7.12 7.12 0 0 1 0-4.54L1.4 6.98A11.96 11.96 0 0 0 1 12c0 1.76.38 3.43 1.05 4.93l3.24-2.39z"/>
-                                        <path fill="#34A853" d="M12 23c3.24 0 5.97-1.07 7.96-2.91l-3.66-2.84c-1.01.68-2.31 1.09-4.3 1.09-3.1 0-5.79-2.33-6.71-5.54l-3.89 3.02C3.37 20.35 7.35 23 12 23z"/>
-                                    </svg>
-                                    <span>Đăng nhập Admin với Google</span>
-                                </button>
-
-                                <div className="text-center">
+                            <div className="space-y-2">
+                                <div className="flex items-center justify-between">
+                                    <label className="text-xs font-semibold text-slate-700">
+                                        Nhập mã PIN mới ({pinLengthChoice} số)
+                                    </label>
                                     <button
                                         type="button"
-                                        onClick={() => setShowDomainHelper((prev) => !prev)}
-                                        className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline py-1"
+                                        onClick={() => setShowPinValue((v) => !v)}
+                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800"
                                     >
-                                        <span className="material-symbols-outlined text-[15px]">help</span>
-                                        <span>Cấp quyền tên miền Firebase (autopost-8f16e)</span>
+                                        <span className="material-symbols-outlined text-[15px]">
+                                            {showPinValue ? 'visibility_off' : 'visibility'}
+                                        </span>
+                                        <span>{showPinValue ? 'Ẩn' : 'Hiện'}</span>
+                                    </button>
+                                </div>
+                                <PinCodeInput
+                                    idPrefix="setup-pin"
+                                    length={pinLengthChoice}
+                                    value={pinInput}
+                                    onChange={(v) => { setPinInput(v); setPinError(''); }}
+                                    disabled={pinSubmitting}
+                                    hasError={Boolean(pinError)}
+                                    showPin={showPinValue}
+                                    autoFocus={true}
+                                />
+                            </div>
+
+                            <div className="space-y-2">
+                                <label className="block text-xs font-semibold text-slate-700">
+                                    Xác nhận lại mã PIN
+                                </label>
+                                <PinCodeInput
+                                    idPrefix="setup-confirm"
+                                    length={pinLengthChoice}
+                                    value={pinConfirmInput}
+                                    onChange={(v) => { setPinConfirmInput(v); setPinError(''); }}
+                                    disabled={pinSubmitting}
+                                    hasError={Boolean(pinError)}
+                                    showPin={showPinValue}
+                                />
+                            </div>
+
+                            {pinError && (
+                                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700">
+                                    <span className="material-symbols-outlined text-[16px] shrink-0">error</span>
+                                    <span>{pinError}</span>
+                                </div>
+                            )}
+
+                            <button
+                                type="submit"
+                                disabled={pinSubmitting || pinInput.length !== pinLengthChoice || pinConfirmInput.length !== pinLengthChoice}
+                                className="w-full min-h-[46px] flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl transition-colors"
+                            >
+                                <span className={`material-symbols-outlined text-[18px] ${pinSubmitting ? 'animate-spin' : ''}`}>
+                                    {pinSubmitting ? 'progress_activity' : 'verified_user'}
+                                </span>
+                                <span>{pinSubmitting ? 'Đang lưu mã PIN...' : 'Lưu mã PIN & Vào quản trị'}</span>
+                            </button>
+                        </form>
+                    ) : (
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                handleVerifyPin();
+                            }}
+                            className="pt-5 space-y-5"
+                        >
+                            {!pinAuthStatus.pinLength && (
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-semibold text-slate-700">Loại mã PIN</span>
+                                    <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80 gap-1">
+                                        {[4, 6].map((len) => (
+                                            <button
+                                                key={len}
+                                                type="button"
+                                                onClick={() => {
+                                                    setPinLengthChoice(len);
+                                                    setPinInput('');
+                                                    setPinError('');
+                                                }}
+                                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+                                                    pinLengthChoice === len
+                                                        ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/80'
+                                                        : 'text-slate-500 hover:text-slate-800'
+                                                }`}
+                                            >
+                                                {len} số
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            <div className="space-y-2.5">
+                                <div className="flex items-center justify-between">
+                                    <label className="text-xs font-semibold text-slate-700">
+                                        Mã PIN ({activePinLength} chữ số)
+                                    </label>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowPinValue((v) => !v)}
+                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+                                    >
+                                        <span className="material-symbols-outlined text-[15px]">
+                                            {showPinValue ? 'visibility_off' : 'visibility'}
+                                        </span>
+                                        <span>{showPinValue ? 'Ẩn' : 'Hiện'}</span>
                                     </button>
                                 </div>
 
-                                {showDomainHelper && (
-                                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs space-y-2.5 text-left">
-                                        <p className="font-semibold text-amber-900 flex items-center gap-1.5">
-                                            <span className="material-symbols-outlined text-[16px] text-amber-700">vpn_lock</span>
-                                            Thêm vào Firebase Authorized Domains
-                                        </p>
-                                        <p className="text-amber-800 leading-relaxed">
-                                            Sao chép tên miền này và dán vào <strong>Authentication → Settings → Authorized domains</strong> của dự án <strong>autopost-8f16e</strong>:
-                                        </p>
-                                        <div className="flex items-center gap-2 bg-white border border-amber-200 rounded-lg px-3 py-2">
-                                            <code className="flex-1 text-[11px] font-mono text-slate-800 truncate select-all">
-                                                {window.location.hostname || window.location.host}
-                                            </code>
-                                            <button
-                                                type="button"
-                                                onClick={handleCopyCurrentDomain}
-                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-semibold text-[11px] transition-colors shrink-0"
-                                            >
-                                                <span className="material-symbols-outlined text-[14px]">
-                                                    {copiedDomain ? 'check' : 'content_copy'}
-                                                </span>
-                                                <span>{copiedDomain ? 'Đã chép' : 'Sao chép'}</span>
-                                            </button>
-                                        </div>
-                                        <a
-                                            href="https://console.firebase.google.com/project/autopost-8f16e/authentication/settings"
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
-                                        >
-                                            <span className="material-symbols-outlined text-[15px]">open_in_new</span>
-                                            <span>Mở cài đặt Firebase Console</span>
-                                        </a>
-                                    </div>
-                                )}
-                            </>
-                        )}
+                                <PinCodeInput
+                                    idPrefix="verify-pin"
+                                    length={activePinLength}
+                                    value={pinInput}
+                                    onChange={(v) => { setPinInput(v); setPinError(''); }}
+                                    onComplete={(fullPin) => handleVerifyPin(fullPin)}
+                                    disabled={pinSubmitting || pinLockoutSec > 0}
+                                    hasError={Boolean(pinError) || pinLockoutSec > 0}
+                                    showPin={showPinValue}
+                                    autoFocus={true}
+                                />
+                            </div>
 
-                        <button
-                            id="btn-local-admin-login"
-                            type="button"
-                            disabled={!firebaseReady}
-                            onClick={handleLocalAdminLogin}
-                            className="w-full min-h-[46px] flex items-center justify-center gap-2 px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-sm font-semibold rounded-xl transition-colors disabled:opacity-50 whitespace-nowrap"
-                        >
-                            <span className="material-symbols-outlined text-[19px] text-blue-600">key</span>
-                            <span>Vào Quản Trị (Local / Demo)</span>
-                        </button>
+                            {(pinError || pinLockoutSec > 0) && (
+                                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700 tabular-nums">
+                                    <span className="material-symbols-outlined text-[16px] shrink-0">error</span>
+                                    <span>
+                                        {pinLockoutSec > 0
+                                            ? `Tạm khóa do nhập sai nhiều lần. Vui lòng thử lại sau ${pinLockoutSec} giây.`
+                                            : pinError}
+                                    </span>
+                                </div>
+                            )}
 
-                        <div className="pt-1 text-center">
-                            <a
-                                href="/"
-                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 transition-colors py-1"
+                            <button
+                                type="submit"
+                                disabled={pinSubmitting || pinLockoutSec > 0 || pinInput.length !== activePinLength}
+                                className="w-full min-h-[46px] flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl transition-colors"
                             >
-                                <span className="material-symbols-outlined text-[15px]">arrow_back</span>
-                                <span>Quay lại trang chủ AutoPost Pro</span>
-                            </a>
-                        </div>
+                                <span className={`material-symbols-outlined text-[18px] ${pinSubmitting ? 'animate-spin' : ''}`}>
+                                    {pinSubmitting ? 'progress_activity' : 'key'}
+                                </span>
+                                <span>{pinSubmitting ? 'Đang xác thực...' : 'Mở khóa quản trị'}</span>
+                            </button>
+                        </form>
+                    )}
+
+                    <div className="mt-5 pt-4 border-t border-slate-100 text-center">
+                        <a
+                            href="/"
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors py-1"
+                        >
+                            <span className="material-symbols-outlined text-[15px]">arrow_back</span>
+                            <span>Quay lại ứng dụng</span>
+                        </a>
                     </div>
                 </div>
 
@@ -1394,7 +1661,7 @@ function App() {
                             <span className="font-bold text-slate-900 truncate">{currentSectionLabel}</span>
                         </div>
                         <span className="hidden lg:inline text-xs text-slate-400 pl-2 border-l border-slate-200 whitespace-nowrap">
-                            {useFirebaseMode && !adminUser.isLocal ? 'Firebase Realtime' : 'Chế độ cục bộ'}
+                            Đã xác thực PIN
                         </span>
                     </div>
 
@@ -2048,6 +2315,86 @@ function App() {
                                         </div>
                                     </div>
                                 </form>
+
+                                <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+                                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-slate-100">
+                                        <div>
+                                            <h3 className="text-sm font-bold text-slate-900">Bảo mật mã PIN cổng quản trị</h3>
+                                            <p className="text-xs text-slate-500 mt-0.5">
+                                                Trang quản trị được ẩn khỏi giao diện chính và chỉ mở bằng mã PIN 4 số hoặc 6 số tại đường dẫn <code className="font-mono text-slate-700">/admin</code>.
+                                            </p>
+                                        </div>
+                                        <span className="text-xs font-semibold text-emerald-700 whitespace-nowrap">
+                                            {pinAuthStatus.source === 'env' ? 'Cấu hình qua Secrets (ADMIN_PIN)' : `PIN ${pinAuthStatus.pinLength || 6} số đang hoạt động`}
+                                        </span>
+                                    </div>
+
+                                    {pinAuthStatus.canChangePin ? (
+                                        <form onSubmit={handleChangeAdminPin} className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                                    Mã PIN hiện tại
+                                                </label>
+                                                <input
+                                                    type="password"
+                                                    inputMode="numeric"
+                                                    pattern="[0-9]*"
+                                                    maxLength={6}
+                                                    required
+                                                    placeholder="4 hoặc 6 số"
+                                                    value={changeCurrentPin}
+                                                    onChange={(e) => setChangeCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                                    className="w-full h-10 bg-white border border-slate-300 rounded-lg px-3 font-mono text-sm tracking-widest text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                                    Mã PIN mới (4 hoặc 6 số)
+                                                </label>
+                                                <input
+                                                    type="password"
+                                                    inputMode="numeric"
+                                                    pattern="[0-9]*"
+                                                    maxLength={6}
+                                                    required
+                                                    placeholder="4 hoặc 6 số"
+                                                    value={changeNewPin}
+                                                    onChange={(e) => setChangeNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                                    className="w-full h-10 bg-white border border-slate-300 rounded-lg px-3 font-mono text-sm tracking-widest text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
+                                                />
+                                            </div>
+                                            <div className="flex items-end gap-2">
+                                                <div className="flex-1">
+                                                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                                        Xác nhận PIN mới
+                                                    </label>
+                                                    <input
+                                                        type="password"
+                                                        inputMode="numeric"
+                                                        pattern="[0-9]*"
+                                                        maxLength={6}
+                                                        required
+                                                        placeholder="Nhập lại"
+                                                        value={changeConfirmPin}
+                                                        onChange={(e) => setChangeConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                                        className="w-full h-10 bg-white border border-slate-300 rounded-lg px-3 font-mono text-sm tracking-widest text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
+                                                    />
+                                                </div>
+                                                <button
+                                                    type="submit"
+                                                    disabled={changingPin}
+                                                    className="h-10 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                                                >
+                                                    {changingPin ? 'Đang lưu...' : 'Đổi PIN'}
+                                                </button>
+                                            </div>
+                                        </form>
+                                    ) : (
+                                        <p className="pt-4 text-xs text-slate-500">
+                                            Mã PIN đang được cố định bằng biến môi trường <code className="font-mono text-slate-700">ADMIN_PIN</code> trên máy chủ. Để đổi mã PIN, hãy cập nhật trực tiếp trong phần Secrets.
+                                        </p>
+                                    )}
+                                </div>
                             </div>
                         )}
                     </div>
