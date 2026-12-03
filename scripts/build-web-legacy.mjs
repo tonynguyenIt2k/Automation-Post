@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import * as esbuild from 'esbuild';
 import { compile } from '@tailwindcss/node';
@@ -11,6 +12,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const WEB_DIR = path.join(ROOT_DIR, 'web');
+
+function shortHash(content) {
+  return crypto.createHash('sha256').update(content).digest('hex').slice(0, 10);
+}
 
 // ============================================================
 // 1. Pre-compile JSX / JS files for Safari 11+ (iOS 10.3–18+)
@@ -483,9 +488,50 @@ ${buildFlexGapFallbacks()}
   );
 }
 
+function stampHtmlAssetVersions() {
+  const trackedAssets = [
+    'app.bundle.js',
+    'admin.bundle.js',
+    'login.bundle.js',
+    'tw-legacy.css',
+    'style.css',
+    'ios-polyfill.js',
+  ];
+
+  const hashes = {};
+  for (const asset of trackedAssets) {
+    const assetPath = path.join(WEB_DIR, asset);
+    if (fs.existsSync(assetPath)) {
+      hashes[asset] = shortHash(fs.readFileSync(assetPath));
+    }
+  }
+
+  const htmlFiles = ['index.html', 'share.html', 'pricing.html', 'admin.html', 'login.html'];
+  for (const htmlFile of htmlFiles) {
+    const htmlPath = path.join(WEB_DIR, htmlFile);
+    if (!fs.existsSync(htmlPath)) continue;
+    let html = fs.readFileSync(htmlPath, 'utf8');
+    let changed = false;
+    for (const [asset, hash] of Object.entries(hashes)) {
+      const escaped = asset.replace(/\./g, '\\.');
+      const re = new RegExp(`(src|href)="/${escaped}(?:\\?v=[a-f0-9]+)?"`, 'g');
+      const next = html.replace(re, `$1="/${asset}?v=${hash}"`);
+      if (next !== html) {
+        html = next;
+        changed = true;
+      }
+    }
+    if (changed) {
+      fs.writeFileSync(htmlPath, html, 'utf8');
+      console.log(`[build-web-legacy] HTML stamped cache-bust hashes in ${htmlFile}`);
+    }
+  }
+}
+
 export async function runLegacyWebBuild() {
   await buildLegacyScripts();
   await buildLegacyTailwindCss();
+  stampHtmlAssetVersions();
 }
 
 // Run when invoked directly via CLI

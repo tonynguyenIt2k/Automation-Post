@@ -30,8 +30,10 @@ const TOKEN_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MS = 60 * 1000; // 60 seconds
 
-// In-memory signing secret fallback (when ADMIN_SESSION_SECRET env is not set)
+// In-memory signing secret fallback (when neither ADMIN_SESSION_SECRET nor ADMIN_PIN is set)
 const FALLBACK_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+let cachedDerivedSecretPin: string | null = null;
+let cachedDerivedSecretKey: string | null = null;
 
 // One-time claimable admin PIN hash stored strictly in server memory (used when ADMIN_PIN env is unset)
 let claimedPinRecord: ClaimedPinRecord | null = null;
@@ -50,7 +52,20 @@ function getConfiguredEnvPin(): string | null {
 
 function getSessionSecret(): string {
   const envSecret = process.env.ADMIN_SESSION_SECRET?.trim();
-  return envSecret && envSecret.length >= 16 ? envSecret : FALLBACK_SESSION_SECRET;
+  if (envSecret && envSecret.length >= 16) return envSecret;
+
+  const envPin = getConfiguredEnvPin();
+  if (envPin) {
+    if (cachedDerivedSecretPin !== envPin || !cachedDerivedSecretKey) {
+      cachedDerivedSecretPin = envPin;
+      cachedDerivedSecretKey = crypto
+        .scryptSync(envPin, 'autopost-pro-admin-session-v1', 32)
+        .toString('hex');
+    }
+    return cachedDerivedSecretKey;
+  }
+
+  return FALLBACK_SESSION_SECRET;
 }
 
 function hashPinWithSalt(pin: string, salt: string): Buffer {

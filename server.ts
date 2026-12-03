@@ -216,24 +216,29 @@ app.put('/api/admin/users/:id', (req, res) => {
 });
 
 // Multi-page clean URL routes (mirrors Vercel cleanUrls: true)
+function sendHtmlNoCache(res: express.Response, filename: string) {
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  return res.sendFile(path.join(WEB_DIR, filename));
+}
+
 app.get(['/', '/index.html'], (_req, res) => {
-  res.sendFile(path.join(WEB_DIR, 'index.html'));
+  sendHtmlNoCache(res, 'index.html');
 });
 
 app.get(['/share', '/share.html'], (_req, res) => {
-  res.sendFile(path.join(WEB_DIR, 'share.html'));
+  sendHtmlNoCache(res, 'share.html');
 });
 
 app.get(['/pricing', '/pricing.html'], (_req, res) => {
-  res.sendFile(path.join(WEB_DIR, 'pricing.html'));
+  sendHtmlNoCache(res, 'pricing.html');
 });
 
 app.get(['/login', '/login.html'], (_req, res) => {
-  res.sendFile(path.join(WEB_DIR, 'login.html'));
+  sendHtmlNoCache(res, 'login.html');
 });
 
 app.get(['/admin', '/admin.html'], (_req, res) => {
-  res.sendFile(path.join(WEB_DIR, 'admin.html'));
+  sendHtmlNoCache(res, 'admin.html');
 });
 
 // Verified Extension ZIP download API (supports binary & ?format=base64 JSON fallback)
@@ -284,8 +289,18 @@ app.get('/ext-download/fb-tool-ext.zip', (_req, res) => {
   return res.end(buf);
 });
 
-// Static assets (app.jsx, style.css, assets/, ext-download/)
-app.use(express.static(WEB_DIR));
+// Static assets (app.bundle.js, admin.bundle.js, style.css, tw-legacy.css, assets/)
+app.use(
+  express.static(WEB_DIR, {
+    etag: true,
+    maxAge: 0,
+    setHeaders: (res, filePath) => {
+      if (/\.(html|js|css)$/i.test(filePath)) {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      }
+    },
+  }),
+);
 
 // Never return index.html for missing API or extension binary paths
 app.use(['/api', '/ext-download'], (_req, res) => {
@@ -294,7 +309,7 @@ app.use(['/api', '/ext-download'], (_req, res) => {
 
 // Fallback for any unknown client route
 app.use((_req, res) => {
-  res.sendFile(path.join(WEB_DIR, 'index.html'));
+  sendHtmlNoCache(res, 'index.html');
 });
 
 app.listen(PORT, '0.0.0.0', () => {

@@ -39,9 +39,9 @@
     const urlParams = new URLSearchParams(window.location.search);
     const rawRedirect = urlParams.get('redirect') || '/';
     const allowedRedirects = [
-        '/', '/share', '/pricing', '/admin',
-        '/index.html', '/share.html', '/pricing.html', '/admin.html',
-        'index.html', 'share.html', 'pricing.html', 'admin.html',
+        '/', '/share', '/pricing',
+        '/index.html', '/share.html', '/pricing.html',
+        'index.html', 'share.html', 'pricing.html',
     ];
     const redirect = allowedRedirects.indexOf(rawRedirect) !== -1 ? rawRedirect : '/';
 
