@@ -75,7 +75,7 @@
         }
 
         // Resilient 3-channel Extension ZIP downloader (works on Vercel Edge CDN, Vercel API, and local/iframe preview)
-        async function downloadExtensionZip(version = '4.1') {
+        async function downloadExtensionZip(version = '4.2') {
             const filename = `fb-tool-ext-v${version}.zip`;
             const cacheBust = `v=${encodeURIComponent(version)}&t=${Date.now()}`;
             let zipBytes = null;
@@ -797,6 +797,219 @@
                 </div>
             );
         }
+
+        function shuffleItemsArray(arr) {
+            const copy = Array.isArray(arr) ? [...arr] : [];
+            for (let i = copy.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                const tmp = copy[i];
+                copy[i] = copy[j];
+                copy[j] = tmp;
+            }
+            return copy;
+        }
+
+        function getEffectiveImageCount(total, countSetting) {
+            if (!total || total <= 0) return 0;
+            const n = Math.floor(Number(countSetting) || 0);
+            if (n <= 0 || n >= total) return total;
+            return n;
+        }
+
+        function buildImageConfigKey(sourceImages, countSetting, isShuffle) {
+            const ids = Array.isArray(sourceImages) ? sourceImages.map(img => img.id).join(',') : '';
+            const total = Array.isArray(sourceImages) ? sourceImages.length : 0;
+            const take = getEffectiveImageCount(total, countSetting);
+            return `${ids}|${take}|${isShuffle ? 1 : 0}`;
+        }
+
+        function selectImagesForPost(sourceImages, postIndex, countSetting, isShuffle) {
+            if (!Array.isArray(sourceImages) || sourceImages.length === 0) return [];
+            const total = sourceImages.length;
+            const take = getEffectiveImageCount(total, countSetting);
+            if (isShuffle) {
+                return shuffleItemsArray(sourceImages).slice(0, take);
+            }
+            if (take >= total) {
+                return [...sourceImages];
+            }
+            const start = (Math.max(0, postIndex) * take) % total;
+            const picked = [];
+            for (let k = 0; k < take; k++) {
+                picked.push(sourceImages[(start + k) % total]);
+            }
+            return picked;
+        }
+
+        function formatRotationRange(total, postIndex, countSetting) {
+            const take = getEffectiveImageCount(total, countSetting);
+            if (take <= 0) return '';
+            if (take >= total) return total === 1 ? '#1' : `#1–#${total}`;
+            const start = (Math.max(0, postIndex) * take) % total;
+            const indices = [];
+            for (let k = 0; k < take; k++) {
+                indices.push(((start + k) % total) + 1);
+            }
+            if (indices.length === 1) return `#${indices[0]}`;
+            const isContiguous = indices.every((num, idx) => idx === 0 || num === indices[idx - 1] + 1);
+            if (isContiguous) return `#${indices[0]}–#${indices[indices.length - 1]}`;
+            return indices.map(n => `#${n}`).join(', ');
+        }
+
+        function isGenericFbDisplayName(name) {
+            const clean = String(name || '').replace(/\uFFFD/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+            if (!clean || clean.length < 2) return true;
+            return new Set([
+                'facebook', 'facebook user', 'bạn', 'you', 'trang cá nhân', 'profile',
+                'trang cá nhân của bạn', 'your profile', 'trang chủ', 'home', 'menu',
+                'tài khoản', 'account', 'thông báo', 'notifications', 'đăng nhập', 'log in',
+                'tài khoản facebook', 'tài khoản cá nhân'
+            ]).has(clean) || /^\d+$/.test(clean);
+        }
+
+        function cleanFbDisplayName(name) {
+            if (!name || typeof name !== 'string') return '';
+            const cleaned = name
+                .replace(/^\(\d+[\+\d]*\)\s*/, '')
+                .replace(/^(?:ảnh đại diện của|profile picture of|trang cá nhân của|profile of|menu tài khoản của|account menu for|chuyển sang|switch to)\s+/i, '')
+                .replace(/\s*\(trang\)\s*$/i, '')
+                .replace(/\s*[\|•-]\s*Facebook\s*$/i, '')
+                .replace(/\uFFFD/g, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+            return isGenericFbDisplayName(cleaned) ? '' : cleaned;
+        }
+
+        function mergeFbPagesLists(existingList = [], incomingList = [], excludePersonal = null) {
+            const byNameKey = new Map();
+            const idToNameKey = new Map();
+            const personalId = excludePersonal?.personalId ? String(excludePersonal.personalId).trim() : '';
+            const personalNameKey = excludePersonal?.personalName ? cleanFbDisplayName(excludePersonal.personalName).toLowerCase() : '';
+
+            const add = (p) => {
+                if (!p || !p.id) return;
+                const id = String(p.id).trim();
+                if (!id || (personalId && id === personalId)) return;
+                const name = cleanFbDisplayName(p.name);
+                if (!name) return;
+                const nameKey = name.toLowerCase();
+                if (personalNameKey && nameKey === personalNameKey) return;
+
+                const existingKey = idToNameKey.get(id) || (byNameKey.has(nameKey) ? nameKey : null);
+                const prev = existingKey ? byNameKey.get(existingKey) : null;
+                const newIsNumeric = /^\d+$/.test(id);
+                const prevIsNumeric = prev ? /^\d+$/.test(String(prev.id)) : false;
+
+                // Prefer numeric ID over slug_ ID; keep existing numeric ID if both are numeric unless incoming is explicitly preferred
+                const resolvedId = prev
+                    ? (newIsNumeric && !prevIsNumeric ? id : prev.id)
+                    : id;
+                const resolvedUrl = (p.url && !p.url.includes('profile.php?id='))
+                    ? p.url
+                    : (prev?.url || p.url || (/^\d+$/.test(resolvedId) ? `https://www.facebook.com/profile.php?id=${resolvedId}` : `https://www.facebook.com/${resolvedId.replace(/^slug_/, '')}`));
+
+                const merged = {
+                    id: resolvedId,
+                    name,
+                    image: p.image || p.picture || prev?.image || null,
+                    url: resolvedUrl
+                };
+                if (existingKey && existingKey !== nameKey) {
+                    byNameKey.delete(existingKey);
+                }
+                byNameKey.set(nameKey, merged);
+                idToNameKey.set(id, nameKey);
+                idToNameKey.set(resolvedId, nameKey);
+            };
+            (Array.isArray(existingList) ? existingList : []).forEach(add);
+            (Array.isArray(incomingList) ? incomingList : []).forEach(add);
+            return Array.from(byNameKey.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+        }
+
+        function mergeFbUserPayload(prev, incoming) {
+            if (!incoming || typeof incoming !== 'object') return prev || null;
+            const sameAccount = Boolean(
+                prev && (
+                    (prev.personalId && incoming.personalId && String(prev.personalId) === String(incoming.personalId)) ||
+                    (prev.userId && incoming.userId && String(prev.userId) === String(incoming.userId))
+                )
+            );
+            const personalId = incoming.personalId || (sameAccount ? prev.personalId : null) || (!incoming.isPageProfile ? incoming.userId : null);
+            const actingPageId = incoming.isPageProfile ? (incoming.actingPageId || incoming.userId || null) : null;
+            const isPageProfile = Boolean(incoming.isPageProfile && actingPageId);
+
+            const incomingPersonalName = cleanFbDisplayName(incoming.personalName || (!isPageProfile ? (incoming.userName || incoming.name) : ''));
+            const prevPersonalName = sameAccount ? cleanFbDisplayName(prev.personalName || (!prev.isPageProfile ? (prev.userName || prev.name) : '')) : '';
+            const personalName = incomingPersonalName || prevPersonalName || '';
+
+            const incomingActingPageName = isPageProfile ? cleanFbDisplayName(incoming.actingPageName || incoming.userName || incoming.name) : '';
+            const prevActingPageName = (sameAccount && prev.actingPageId && String(prev.actingPageId) === String(actingPageId))
+                ? cleanFbDisplayName(prev.actingPageName || prev.userName)
+                : '';
+            const actingPageName = isPageProfile ? (incomingActingPageName || prevActingPageName || '') : '';
+
+            const personalAvatar = incoming.personalAvatar || (!isPageProfile ? incoming.userAvatar : '') || (sameAccount ? (prev.personalAvatar || (!prev.isPageProfile ? prev.userAvatar : '')) : '') || '';
+            const actingPageAvatar = isPageProfile
+                ? (incoming.actingPageAvatar || incoming.userAvatar || (sameAccount && String(prev.actingPageId) === String(actingPageId) ? (prev.actingPageAvatar || prev.userAvatar) : '') || '')
+                : '';
+
+            const activeName = isPageProfile
+                ? (actingPageName || personalName || '')
+                : (personalName || '');
+            const activeAvatar = (isPageProfile ? (actingPageAvatar || personalAvatar) : personalAvatar) || '';
+
+            return {
+                ...(sameAccount ? prev : {}),
+                ...incoming,
+                userId: isPageProfile ? actingPageId : (personalId || incoming.userId),
+                personalId: personalId || null,
+                personalName: personalName || null,
+                personalAvatar,
+                isPageProfile,
+                actingPageId,
+                actingPageName: actingPageName || null,
+                actingPageAvatar,
+                userName: activeName || 'Tài khoản Facebook',
+                userAvatar: activeAvatar
+            };
+        }
+
+        function resolvePersonalDisplay(fbUser) {
+            if (!fbUser) return { name: 'Tài khoản cá nhân', hasRealName: false, avatar: '' };
+            const realName = cleanFbDisplayName(fbUser.personalName || (!fbUser.isPageProfile ? (fbUser.userName || fbUser.name) : ''));
+            const avatar = fbUser.personalAvatar || (!fbUser.isPageProfile ? fbUser.userAvatar : '') || '';
+            return {
+                name: realName || 'Tài khoản cá nhân',
+                hasRealName: Boolean(realName),
+                avatar
+            };
+        }
+
+        function resolveActiveIdentity(fbUser, selectedPage) {
+            if (selectedPage) {
+                const pageName = cleanFbDisplayName(selectedPage.name) || 'Trang Facebook';
+                return {
+                    name: pageName,
+                    avatar: selectedPage.image || selectedPage.picture || '',
+                    isPage: true
+                };
+            }
+            if (fbUser && fbUser.isPageProfile) {
+                const pageName = cleanFbDisplayName(fbUser.actingPageName || fbUser.userName || fbUser.name);
+                return {
+                    name: pageName || 'Trang Facebook',
+                    avatar: fbUser.actingPageAvatar || fbUser.userAvatar || '',
+                    isPage: true
+                };
+            }
+            const personal = resolvePersonalDisplay(fbUser);
+            return {
+                name: personal.hasRealName ? personal.name : 'Tài khoản Facebook',
+                avatar: personal.avatar,
+                isPage: false
+            };
+        }
+
         function App() {
             const [theme, setTheme] = useState(() => storage.get('theme', 'light'));
             const [lang, setLang] = useState(() => storage.get('lang', 'vi'));
@@ -899,7 +1112,7 @@ Input:
             const [shareCaption, setShareCaption] = useState('');
             const [isScanning, setIsScanning] = useState(false);
             const [isScanningGroups, setIsScanningGroups] = useState(false); // Track group scan
-            const REQUIRED_EXT_VERSION = '4.1';
+            const REQUIRED_EXT_VERSION = '4.2';
             const [installedExtVersion, setInstalledExtVersion] = useState(() => (typeof document !== 'undefined' ? (document.documentElement?.dataset?.fbToolInstalled || '') : ''));
             const [duplicateExtCount, setDuplicateExtCount] = useState(0);
             const seenExtIdsRef = useRef(new Set());
@@ -954,12 +1167,55 @@ Input:
                 }
                 setActivePageState(nextPage);
             }, []);
-            const [fbPages, setFbPages] = useState([]); // User's managed Facebook Pages
-            const [selectedPage, setSelectedPage] = useState(null);
+            const [fbPages, setFbPages] = useState(() => {
+                const cachedUser = storage.get('fb_user_info', null);
+                return mergeFbPagesLists([], storage.get('fb_pages', []), cachedUser);
+            }); // User's managed Facebook Pages
+            const [selectedPage, setSelectedPage] = useState(() => {
+                const saved = storage.get('last_selected_page', null);
+                if (!saved || !saved.id) return null;
+                const cleaned = cleanFbDisplayName(saved.name);
+                return cleaned ? { ...saved, name: cleaned } : null;
+            });
             const [isFetchingPages, setIsFetchingPages] = useState(false);
+
+            useEffect(() => {
+                storage.set('fb_pages', fbPages);
+            }, [fbPages]);
+
+            useEffect(() => {
+                if (selectedPage) {
+                    storage.set('last_selected_page', selectedPage);
+                } else {
+                    storage.remove('last_selected_page');
+                }
+            }, [selectedPage]);
             const [sidebarCollapsed, setSidebarCollapsed] = useState(() => storage.get('sidebar_collapsed', false));
             // Spin Content state - Default ON
             const [spinEnabled, setSpinEnabled] = useState(true);
+            // Image distribution settings: 0 = all images, N = fixed N images per post; shuffleImages independent from spinEnabled
+            const [imagesPerPost, setImagesPerPost] = useState(() => {
+                const saved = Number(storage.get('fb_images_per_post', 0));
+                return Number.isFinite(saved) && saved >= 0 ? Math.floor(saved) : 0;
+            });
+            const [shuffleImages, setShuffleImages] = useState(() => {
+                const saved = storage.get('fb_shuffle_images', true);
+                return saved !== false;
+            });
+
+            useEffect(() => {
+                storage.set('fb_images_per_post', imagesPerPost);
+            }, [imagesPerPost]);
+
+            useEffect(() => {
+                storage.set('fb_shuffle_images', shuffleImages);
+            }, [shuffleImages]);
+
+            useEffect(() => {
+                if (images.length > 0 && imagesPerPost > images.length) {
+                    setImagesPerPost(images.length);
+                }
+            }, [images.length, imagesPerPost]);
 
             // ========================================
             // Google Auth & Subscription State
@@ -1721,24 +1977,51 @@ Input:
                     if (type === 'FB_TOOL_INSTALLED') {
                         markExtensionActive(event.data.version, event.data.extId, true);
                     }
-                    if (type === 'FB_USER_INFO') {
-                        setFbUser(prev => {
-                            // Only show success toast if logging in for the first time or as a different user
-                            if (!prev || prev.userId !== data.userId) {
-                                showToast(`Logged in as ${data.userName}`, 'success');
-                            }
-                            return data;
-                        });
-                        storage.set('fb_user_info', data);
-                    }
-                    if (type === 'FB_LOGGED_IN') {
+                    if (type === 'FB_USER_INFO' || type === 'FB_LOGGED_IN') {
                         if (window.__fbClearTimer) {
                             clearTimeout(window.__fbClearTimer);
                             window.__fbClearTimer = null;
                         }
                         if (data) {
-                            setFbUser(data);
-                            storage.set('fb_user_info', data);
+                            let mergedUser = null;
+                            setFbUser(prev => {
+                                mergedUser = mergeFbUserPayload(prev, data);
+                                if (type === 'FB_USER_INFO' && (!prev || prev.userId !== mergedUser.userId)) {
+                                    const toastName = cleanFbDisplayName(mergedUser.actingPageName || mergedUser.personalName || mergedUser.userName) || 'Facebook';
+                                    showToast(`Đã kết nối: ${toastName}`, 'success');
+                                }
+                                storage.set('fb_user_info', mergedUser);
+                                return mergedUser;
+                            });
+
+                            // Merge any Pages discovered automatically by the extension (including active Page if switched)
+                            const discoveredPages = Array.isArray(data.managedPages) ? [...data.managedPages] : [];
+                            if (data.isPageProfile && data.actingPageId) {
+                                const actingName = cleanFbDisplayName(data.actingPageName || data.userName || data.name);
+                                if (actingName) {
+                                    discoveredPages.unshift({
+                                        id: String(data.actingPageId),
+                                        name: actingName,
+                                        image: data.actingPageAvatar || data.userAvatar || null,
+                                        url: `https://www.facebook.com/profile.php?id=${data.actingPageId}`
+                                    });
+                                }
+                            }
+                            if (discoveredPages.length > 0) {
+                                setFbPages(prev => mergeFbPagesLists(prev, discoveredPages, mergedUser || data));
+                            }
+                            if (data.isPageProfile && data.actingPageId) {
+                                const actingName = cleanFbDisplayName(data.actingPageName || data.userName || data.name);
+                                if (actingName) {
+                                    const actingObj = {
+                                        id: String(data.actingPageId),
+                                        name: actingName,
+                                        image: data.actingPageAvatar || data.userAvatar || null,
+                                        url: `https://www.facebook.com/profile.php?id=${data.actingPageId}`
+                                    };
+                                    setSelectedPage(prev => (prev && (String(prev.id) === actingObj.id || cleanFbDisplayName(prev.name).toLowerCase() === actingName.toLowerCase())) ? { ...prev, ...actingObj } : actingObj);
+                                }
+                            }
                         }
                     }
                     if (type === 'FB_NOT_LOGGED_IN') {
@@ -1935,28 +2218,37 @@ Input:
                     }
                     // Fetch Pages Handler
                     if (type === 'FB_PAGES_DATA') {
-                        setFbPages(data || []);
+                        const latestUser = storage.get('fb_user_info', null);
+                        const cleanedPages = mergeFbPagesLists([], data || [], latestUser);
+                        setFbPages(cleanedPages);
+                        setSelectedPage(prev => {
+                            if (!prev) return null;
+                            const prevNameKey = cleanFbDisplayName(prev.name).toLowerCase();
+                            const updated = cleanedPages.find(p => String(p.id) === String(prev.id) || (prevNameKey && p.name.toLowerCase() === prevNameKey));
+                            return updated || prev;
+                        });
                         setIsFetchingPages(false);
-                        if (data && data.length > 0) {
-                            showToast(`Tìm thấy ${data.length} Pages!`, 'success');
+                        if (cleanedPages.length > 0) {
+                            showToast(`Tìm thấy ${cleanedPages.length} Trang/Page!`, 'success');
                         } else {
-                            showToast('Không tìm thấy Pages nào! Bạn có thể dán link Page trực tiếp.', 'warning');
+                            showToast('Không tìm thấy Trang/Page nào! Bạn có thể dán link Page trực tiếp.', 'warning');
                         }
                     }
                     if (type === 'CURRENT_PAGE_INFO') {
                         const page = data;
                         setIsFetchingPages(false);
                         if (page && page.url) {
-                            setSelectedPage(page);
-                            setPageUrl(page.url);
-                            storage.set('last_selected_page', page);
+                            const normalizedPage = {
+                                ...page,
+                                name: cleanFbDisplayName(page.name) || page.name || 'Trang Facebook'
+                            };
+                            setSelectedPage(normalizedPage);
+                            setPageUrl(normalizedPage.url);
+                            storage.set('last_selected_page', normalizedPage);
 
-                            setFbPages(prev => {
-                                if (!prev.find(p => p.id === page.id)) return [page, ...prev];
-                                return prev;
-                            });
+                            setFbPages(prev => mergeFbPagesLists(prev, [normalizedPage]));
 
-                            addLog('success', `✅ Đã lấy thông tin Page: ${page.name}`);
+                            addLog('success', `✅ Đã lấy thông tin Page: ${normalizedPage.name}`);
                             // Auto scan posts after getting page
                             setPagePosts([]);
                             setSelectedPosts(new Set());
@@ -2077,7 +2369,8 @@ Input:
                     return;
                 }
                 setIsFetchingPages(true);
-                addLog('info', 'Đang lấy danh sách Pages...');
+                addLog('info', 'Đang cập nhật tên tài khoản & danh sách Pages...');
+                window.postMessage({ type: 'CHECK_FACEBOOK_LOGIN' }, '*');
                 window.postMessage({ type: 'FETCH_USER_PAGES' }, '*');
             };
 
@@ -2092,7 +2385,7 @@ Input:
                         showToast('Đã lấy Fanpage mẫu (Chế độ xem trước)!', 'success');
                         return;
                     }
-                    return showToast('Vui lòng cài đặt Extension v4.1 trước!', 'error');
+                    return showToast('Vui lòng cài đặt Extension v4.2 trước!', 'error');
                 }
                 setIsFetchingPages(true);
                 addLog('info', 'Đang tìm tab Fanpage Facebook đang mở...');
@@ -2353,7 +2646,7 @@ Input:
                         addLog('success', '✅ Đã quét 2 bài viết mẫu từ trang');
                         return;
                     }
-                    return showToast('Vui lòng cài đặt Extension v4.1 trước!', 'error');
+                    return showToast('Vui lòng cài đặt Extension v4.2 trước!', 'error');
                 }
 
                 setPagePosts([]);
@@ -2364,7 +2657,7 @@ Input:
             };
 
             const handleSharePosts = async () => {
-                if (!extensionStatus && !previewMode) return showToast('Vui lòng cài đặt Extension v4.1 trước!', 'error');
+                if (!extensionStatus && !previewMode) return showToast('Vui lòng cài đặt Extension v4.2 trước!', 'error');
                 const liveExtVer = installedExtVersion || (typeof document !== 'undefined' ? (document.documentElement?.dataset?.fbToolInstalled || '') : '');
                 if (extensionStatus && liveExtVer && liveExtVer !== REQUIRED_EXT_VERSION) {
                     const msg = `Chrome đang chạy Extension bản cũ (v${liveExtVer})! Vui lòng vào chrome://extensions gỡ bản cũ và cài bản v${REQUIRED_EXT_VERSION} để chia sẻ đúng nhóm đã chọn.`;
@@ -2546,8 +2839,20 @@ Input:
             const [groupVariations, setGroupVariations] = useState({});
             const rewritingIdsRef = useRef(new Set());
 
-            // Sync group variations when selectedGroups, groups or spinEnabled changes.
+            // Ordered selected group IDs matching handleStartPost traversal order
+            const getOrderedSelectedGroupIds = () => {
+                const ordered = groups.filter(g => selectedGroups.has(g.id)).map(g => g.id);
+                selectedGroups.forEach(id => {
+                    if (!ordered.includes(id)) ordered.push(id);
+                });
+                return ordered;
+            };
+
+            // Sync group variations when selectedGroups, groups, spinEnabled, or image distribution settings change.
             useEffect(() => {
+                const orderedIds = getOrderedSelectedGroupIds();
+                const currentImageKey = buildImageConfigKey(images, imagesPerPost, shuffleImages);
+
                 setGroupVariations(prev => {
                     const next = { ...prev };
                     let changed = false;
@@ -2559,12 +2864,15 @@ Input:
                         }
                     });
 
-                    selectedGroups.forEach(groupId => {
+                    orderedIds.forEach((groupId, idx) => {
                         if (!next[groupId]) {
                             const groupName = groups.find(g => g.id === groupId)?.name || '';
                             next[groupId] = {
+                                sourceContent: content,
                                 content: spinEnabled ? spinContent(content) : content,
-                                images: spinEnabled ? shuffleArray(images) : [...images],
+                                images: selectImagesForPost(images, idx, imagesPerPost, shuffleImages),
+                                imageConfigKey: currentImageKey,
+                                postIndex: idx,
                                 groupName: groupName,
                                 isAiRewritten: false,
                                 isRewriting: false
@@ -2575,20 +2883,24 @@ Input:
 
                     return changed ? next : prev;
                 });
-            }, [selectedGroups, groups, spinEnabled]);
+            }, [selectedGroups, groups, spinEnabled, images, imagesPerPost, shuffleImages]);
 
-            // Safely update existing variations when the main editor content or images list updates
-            // Fixed: track per-group `itemChanged` instead of sharing `changed` across loop iterations
+            // Safely update existing variations when the main editor content, images, count, or shuffle setting updates
             useEffect(() => {
+                const orderedIds = getOrderedSelectedGroupIds();
+                const currentImageKey = buildImageConfigKey(images, imagesPerPost, shuffleImages);
+
                 setGroupVariations(prev => {
                     const next = { ...prev };
                     let anyChanged = false;
 
-                    selectedGroups.forEach(groupId => {
+                    orderedIds.forEach((groupId, idx) => {
                         if (next[groupId]) {
                             const currentVar = next[groupId];
                             let nextContent = currentVar.content;
                             let nextImages = currentVar.images;
+                            let nextImageKey = currentVar.imageConfigKey;
+                            let nextPostIndex = currentVar.postIndex;
                             let nextIsAiRewritten = currentVar.isAiRewritten;
                             let nextIsRewriting = currentVar.isRewriting;
                             let itemChanged = false;
@@ -2600,10 +2912,6 @@ Input:
                                     nextIsRewriting = false;
                                     itemChanged = true;
                                 }
-                                if (currentVar.images.length !== images.length || JSON.stringify(currentVar.images.map(img => img.id)) !== JSON.stringify(images.map(img => img.id))) {
-                                    nextImages = [...images];
-                                    itemChanged = true;
-                                }
                             } else {
                                 if (!currentVar.content || currentVar.content.trim() === '' || !content.trim() || (!currentVar.isAiRewritten && currentVar.sourceContent !== content)) {
                                     nextContent = spinContent(content);
@@ -2611,10 +2919,17 @@ Input:
                                     nextIsRewriting = false;
                                     itemChanged = true;
                                 }
-                                if (currentVar.images.length !== images.length) {
-                                    nextImages = shuffleArray(images);
-                                    itemChanged = true;
-                                }
+                            }
+
+                            const needImageResync =
+                                currentVar.imageConfigKey !== currentImageKey ||
+                                (!shuffleImages && currentVar.postIndex !== idx);
+
+                            if (needImageResync) {
+                                nextImages = selectImagesForPost(images, idx, imagesPerPost, shuffleImages);
+                                nextImageKey = currentImageKey;
+                                nextPostIndex = idx;
+                                itemChanged = true;
                             }
 
                             if (itemChanged) {
@@ -2624,6 +2939,8 @@ Input:
                                     sourceContent: content,
                                     content: nextContent,
                                     images: nextImages,
+                                    imageConfigKey: nextImageKey,
+                                    postIndex: nextPostIndex,
                                     isAiRewritten: nextIsAiRewritten,
                                     isRewriting: nextIsRewriting
                                 };
@@ -2633,7 +2950,34 @@ Input:
 
                     return anyChanged ? next : prev;
                 });
-            }, [content, images, selectedGroups, spinEnabled]);
+            }, [content, images, imagesPerPost, shuffleImages, selectedGroups, groups, spinEnabled]);
+
+            // Manually reroll random image selections across all selected groups without touching AI-generated text
+            const rerollGroupImages = () => {
+                if (images.length === 0) return;
+                const orderedIds = getOrderedSelectedGroupIds();
+                const currentImageKey = buildImageConfigKey(images, imagesPerPost, shuffleImages);
+                setGroupVariations(prev => {
+                    const next = { ...prev };
+                    orderedIds.forEach((groupId, idx) => {
+                        const groupName = groups.find(g => g.id === groupId)?.name || '';
+                        next[groupId] = {
+                            ...(prev[groupId] || {
+                                sourceContent: content,
+                                content: spinEnabled ? spinContent(content) : content,
+                                groupName,
+                                isAiRewritten: false,
+                                isRewriting: false
+                            }),
+                            images: selectImagesForPost(images, idx, imagesPerPost, true),
+                            imageConfigKey: currentImageKey,
+                            postIndex: idx
+                        };
+                    });
+                    return next;
+                });
+                showToast('Đã xáo trộn lại bộ ảnh xem trước cho các nhóm!', 'info');
+            };
 
             // Helper: extract opening hook line from a post for anti-duplication tracking
             const extractOpeningLine = (text) => {
@@ -2648,7 +2992,7 @@ Input:
                     showToast('Vui lòng nhập nội dung bài viết trước khi tạo biến thể!', 'warning');
                     return;
                 }
-                const targetGroupIds = [...selectedGroups];
+                const targetGroupIds = getOrderedSelectedGroupIds();
                 if (targetGroupIds.length === 0) {
                     showToast('Vui lòng chọn ít nhất 1 nhóm để tạo biến thể AI!', 'warning');
                     return;
@@ -2656,15 +3000,18 @@ Input:
                 if (isGeneratingVariations) return;
 
                 rewritingIdsRef.current.clear();
+                const currentImageKey = buildImageConfigKey(images, imagesPerPost, shuffleImages);
 
                 if (!spinEnabled) {
                     const next = {};
-                    targetGroupIds.forEach(groupId => {
+                    targetGroupIds.forEach((groupId, idx) => {
                         const groupName = groups.find(g => g.id === groupId)?.name || '';
                         next[groupId] = {
                             sourceContent: content,
                             content: formatSalesContent(content),
-                            images: [...images],
+                            images: selectImagesForPost(images, idx, imagesPerPost, shuffleImages),
+                            imageConfigKey: currentImageKey,
+                            postIndex: idx,
                             groupName,
                             isAiRewritten: false,
                             isRewriting: false,
@@ -2680,7 +3027,7 @@ Input:
                 const maxPreviewAi = Math.min(targetGroupIds.length, 6);
                 const previewGroupIds = targetGroupIds.slice(0, maxPreviewAi);
 
-                // Initialize shuffled images & mark previewed cards as generating
+                // Initialize group images according to user's count & shuffle/rotation settings & mark previewed cards as generating
                 setGroupVariations(prev => {
                     const next = { ...prev };
                     targetGroupIds.forEach((groupId, idx) => {
@@ -2688,7 +3035,9 @@ Input:
                         next[groupId] = {
                             sourceContent: content,
                             content: prev[groupId]?.content || spinContent(content),
-                            images: shuffleArray(images),
+                            images: selectImagesForPost(images, idx, imagesPerPost, shuffleImages),
+                            imageConfigKey: currentImageKey,
+                            postIndex: idx,
                             groupName,
                             isAiRewritten: false,
                             isRewriting: idx < maxPreviewAi,
@@ -2725,7 +3074,11 @@ Input:
                                     ...(prev[groupId] || {}),
                                     sourceContent: content,
                                     content: aiRes.text,
-                                    images: prev[groupId]?.images?.length === images.length ? prev[groupId].images : shuffleArray(images),
+                                    images: prev[groupId]?.imageConfigKey === currentImageKey
+                                        ? prev[groupId].images
+                                        : selectImagesForPost(images, i, imagesPerPost, shuffleImages),
+                                    imageConfigKey: currentImageKey,
+                                    postIndex: i,
                                     groupName,
                                     isAiRewritten: true,
                                     isRewriting: false,
@@ -2760,9 +3113,10 @@ Input:
             // Regenerate a single group's AI variation without repeating other groups' openings
             const regenerateSingleGroupVariation = async (groupId) => {
                 if (!content || !content.trim()) return;
-                const targetGroupIds = [...selectedGroups];
+                const targetGroupIds = getOrderedSelectedGroupIds();
                 const idx = Math.max(0, targetGroupIds.indexOf(groupId));
                 const groupName = groups.find(g => g.id === groupId)?.name || `Nhóm #${idx + 1}`;
+                const currentImageKey = buildImageConfigKey(images, imagesPerPost, shuffleImages);
 
                 const otherOpenings = Object.entries(groupVariations)
                     .filter(([id, v]) => id !== groupId && v && v.content)
@@ -2774,7 +3128,14 @@ Input:
                 setGroupVariations(prev => ({
                     ...prev,
                     [groupId]: {
-                        ...(prev[groupId] || { sourceContent: content, content, images: shuffleArray(images), groupName }),
+                        ...(prev[groupId] || {
+                            sourceContent: content,
+                            content,
+                            images: selectImagesForPost(images, idx, imagesPerPost, shuffleImages),
+                            imageConfigKey: currentImageKey,
+                            postIndex: idx,
+                            groupName
+                        }),
                         isRewriting: true
                     }
                 }));
@@ -2793,7 +3154,9 @@ Input:
                             ...(prev[groupId] || {}),
                             sourceContent: content,
                             content: aiRes.text,
-                            images: spinEnabled ? shuffleArray(images) : [...images],
+                            images: selectImagesForPost(images, idx, imagesPerPost, shuffleImages),
+                            imageConfigKey: currentImageKey,
+                            postIndex: idx,
                             groupName,
                             isAiRewritten: true,
                             isRewriting: false,
@@ -3086,6 +3449,10 @@ Input:
                 }
 
                 const isSimulated = !extensionStatus;
+                const effectiveImgCount = getEffectiveImageCount(images.length, imagesPerPost);
+                const campaignImageSummary = images.length > 0
+                    ? ` · ${effectiveImgCount}/${images.length} ảnh (${shuffleImages ? 'xáo trộn' : (effectiveImgCount < images.length ? 'xoay vòng' : 'giữ thứ tự')})`
+                    : '';
                 showToast(
                     isSimulated
                         ? `🧪 Đang mô phỏng đăng bài lên ${selectedGroups.size} nhóm (chế độ xem trước)...`
@@ -3095,13 +3462,14 @@ Input:
                 addLog(
                     'info',
                     isSimulated
-                        ? `🧪 Chế độ xem trước (chưa kết nối Extension): mô phỏng chiến dịch ${selectedGroups.size} nhóm`
-                        : `🚀 Bắt đầu chiến dịch đăng bài lên ${selectedGroups.size} nhóm${spinEnabled ? ' · Bật AI chống spam cho từng nhóm' : ''}`
+                        ? `🧪 Chế độ xem trước (chưa kết nối Extension): mô phỏng chiến dịch ${selectedGroups.size} nhóm${campaignImageSummary}`
+                        : `🚀 Bắt đầu chiến dịch đăng bài lên ${selectedGroups.size} nhóm${spinEnabled ? ' · Bật AI chống spam cho từng nhóm' : ''}${campaignImageSummary}`
                 );
 
                 const groupsToPost = groups.filter(g => selectedGroups.has(g.id));
                 const total = groupsToPost.length;
                 let successCount = 0;
+                const expectedImageKey = buildImageConfigKey(images, imagesPerPost, shuffleImages);
 
                 // Track openings & normalized content across all groups in this run so zero duplicates are posted
                 const usedOpenings = [];
@@ -3114,12 +3482,24 @@ Input:
 
                         const group = groupsToPost[i];
 
-                        // 1. Prepare genuinely unique, professional content per group when spinEnabled is ON
+                        // 1. Prepare images according to user's fixed/all count & shuffle/sequential rotation config
                         const existingVar = groupVariations[group.id];
-                        const uniqueImagesList = existingVar?.images?.length === images.length
+                        const hasFreshVarImages = Boolean(
+                            existingVar &&
+                            existingVar.imageConfigKey === expectedImageKey &&
+                            (shuffleImages || existingVar.postIndex === i)
+                        );
+                        const uniqueImagesList = hasFreshVarImages
                             ? existingVar.images
-                            : (spinEnabled ? shuffleArray(images) : [...images]);
+                            : selectImagesForPost(images, i, imagesPerPost, shuffleImages);
                         const uniqueImages = (uniqueImagesList || []).map(img => img.data);
+                        const imageLogNote = images.length > 0
+                            ? (shuffleImages
+                                ? `${uniqueImages.length}/${images.length} ảnh · xáo trộn`
+                                : (uniqueImages.length < images.length
+                                    ? `${uniqueImages.length}/${images.length} ảnh · xoay vòng ${formatRotationRange(images.length, i, imagesPerPost)}`
+                                    : `${uniqueImages.length} ảnh`))
+                            : '0 ảnh';
 
                         let uniqueContent = '';
 
@@ -3196,7 +3576,7 @@ Input:
                         let postResult = { success: false };
 
                         if (isSimulated) {
-                            addLog('info', `🧪 [Mô phỏng] Đang đăng lên: ${group.name} (${uniqueContent.length} ký tự, ${uniqueImages.length} ảnh)`);
+                            addLog('info', `🧪 [Mô phỏng] Đang đăng lên: ${group.name} (${uniqueContent.length} ký tự, ${imageLogNote})`);
                             await sleep(600);
                             if (stopPostingRef.current) break;
                             postResult = { success: true };
@@ -3212,7 +3592,7 @@ Input:
                                 postMode: postMode
                             }, '*');
 
-                            addLog('info', `📤 Đang đăng lên: ${group.name} (${uniqueContent.length} ký tự, ${uniqueImages.length} ảnh)`);
+                            addLog('info', `📤 Đang đăng lên: ${group.name} (${uniqueContent.length} ký tự, ${imageLogNote})`);
 
                             // 3. Wait for actual POST_SUCCESS or POST_ERROR response
                             try {
@@ -3426,17 +3806,17 @@ Input:
                                                         type="button"
                                                         onClick={async () => {
                                                             try {
-                                                                const { filename, kb } = await downloadExtensionZip('4.1');
-                                                                showToast(`Đã tải ${filename} (${kb} KB)! Hãy gỡ bản cũ trong chrome://extensions rồi nạp thư mục fb-tool-ext-v4.1.`, 'success');
+                                                                const { filename, kb } = await downloadExtensionZip('4.2');
+                                                                showToast(`Đã tải ${filename} (${kb} KB)! Hãy gỡ bản cũ trong chrome://extensions rồi nạp thư mục fb-tool-ext-v4.2.`, 'success');
                                                             } catch (e) {
-                                                                showToast(e?.message || 'Lỗi tải Extension v4.1', 'error');
+                                                                showToast(e?.message || 'Lỗi tải Extension v4.2', 'error');
                                                             }
                                                         }}
-                                                        title="Tải bản cập nhật Extension v4.1 (hỗ trợ chế độ Desktop tự động trên Mobile Lemur/Kiwi + nhóm Mua Bán + đăng bài ngầm PC)"
+                                                        title="Tải bản cập nhật Extension v4.2 (nhận diện chính xác tên tài khoản cá nhân & tên Trang/Page + hỗ trợ Mobile & đăng bài ngầm)"
                                                         className={`w-full flex items-center rounded-lg text-primary bg-primary/10 hover:bg-primary/20 transition-colors font-semibold ${sidebarCollapsed ? 'justify-center p-1.5' : 'justify-center gap-1.5 px-2 py-1.5 text-[11px]'}`}
                                                     >
                                                         <span className="material-symbols-outlined text-[15px]">download</span>
-                                                        {!sidebarCollapsed && <span>Tải Extension v4.1</span>}
+                                                        {!sidebarCollapsed && <span>Tải Extension v4.2</span>}
                                                     </button>
                                                     {!sidebarCollapsed && extensionStatus && installedExtVersion && (
                                                         <div className={`mt-1.5 px-2 py-1 rounded-md text-[10px] font-semibold flex items-center justify-between ${installedExtVersion === REQUIRED_EXT_VERSION && duplicateExtCount <= 1 ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400' : 'bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400'}`}>
@@ -3444,25 +3824,31 @@ Input:
                                                             <span>{installedExtVersion === REQUIRED_EXT_VERSION && duplicateExtCount <= 1 ? 'Mới nhất' : 'Cần cập nhật'}</span>
                                                         </div>
                                                     )}
-                                                    {fbUser && (
+                                                    {fbUser && (() => {
+                                                        const activeIdentity = resolveActiveIdentity(fbUser, selectedPage);
+                                                        return (
                                                         <div className={`mt-2 flex items-center justify-between gap-2 p-1.5 rounded-lg bg-gray-50 dark:bg-slate-800/50 border border-gray-100 dark:border-slate-700/50 ${sidebarCollapsed ? 'justify-center' : ''}`}>
                                                             <div className="flex items-center gap-2 overflow-hidden">
-                                                                {fbUser.userAvatar ? (
-                                                                    <div className="w-6 h-6 rounded-full bg-gray-200 dark:bg-slate-700 bg-cover bg-center flex-shrink-0 border border-white dark:border-slate-600 shadow-sm" style={{ backgroundImage: `url(${fbUser.userAvatar})` }}></div>
+                                                                {activeIdentity.avatar ? (
+                                                                    <div className="w-6 h-6 rounded-full bg-gray-200 dark:bg-slate-700 bg-cover bg-center flex-shrink-0 border border-white dark:border-slate-600 shadow-sm" style={{ backgroundImage: `url(${activeIdentity.avatar})` }}></div>
                                                                 ) : (
-                                                                    <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-blue-500 to-indigo-600 text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0 border border-white dark:border-slate-600 shadow-sm">
-                                                                        {(fbUser.userName || fbUser.name || 'F').charAt(0).toUpperCase()}
+                                                                    <div className={`w-6 h-6 rounded-full text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0 border border-white dark:border-slate-600 shadow-sm ${activeIdentity.isPage ? 'bg-gradient-to-tr from-purple-500 to-indigo-600' : 'bg-gradient-to-tr from-blue-500 to-indigo-600'}`}>
+                                                                        {activeIdentity.name.charAt(0).toUpperCase()}
                                                                     </div>
                                                                 )}
-                                                                {!sidebarCollapsed && <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300 truncate">{fbUser.userName || fbUser.name || 'Facebook User'}</span>}
+                                                                {!sidebarCollapsed && <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300 truncate" title={activeIdentity.name}>{activeIdentity.name}</span>}
                                                             </div>
                                                             {!sidebarCollapsed && (
                                                                 <button
                                                                     onClick={() => {
                                                                         setFbUser(null);
+                                                                        setFbPages([]);
+                                                                        setSelectedPage(null);
                                                                         setGroups([]);
                                                                         setSelectedGroups(new Set());
                                                                         storage.remove('fb_user_info');
+                                                                        storage.remove('fb_pages');
+                                                                        storage.remove('last_selected_page');
                                                                         storage.remove('fb_groups');
                                                                         storage.remove('fb_selected_groups');
                                                                         showToast('Đã đăng xuất Facebook', 'info');
@@ -3474,7 +3860,8 @@ Input:
                                                                 </button>
                                                             )}
                                                         </div>
-                                                    )}
+                                                        );
+                                                    })()}
                                                 </div>
                                             </aside>
 
@@ -3546,6 +3933,11 @@ Input:
                                                                             }}
                                                                             images={images}
                                                                             onImagesChange={setImages}
+                                                                            imagesPerPost={imagesPerPost}
+                                                                            setImagesPerPost={setImagesPerPost}
+                                                                            shuffleImages={shuffleImages}
+                                                                            setShuffleImages={setShuffleImages}
+                                                                            onRerollImages={rerollGroupImages}
                                                                             onTestAI={handleTestGemini}
                                                                             spinEnabled={spinEnabled}
                                                                             setSpinEnabled={setSpinEnabled}
@@ -3563,6 +3955,8 @@ Input:
                                                                             selectedPage={selectedPage}
                                                                             setSelectedPage={setSelectedPage}
                                                                             fbPages={fbPages}
+                                                                            onFetchPages={handleFetchPages}
+                                                                            isFetchingPages={isFetchingPages}
                                                                         />
 
                                                                         {/* Mobile Collapsible Settings Header */}
@@ -4043,16 +4437,16 @@ Input:
                                                     onClick={async () => {
                                                         setShowUserDropdown(false);
                                                         try {
-                                                            const { filename, kb } = await downloadExtensionZip('4.1');
-                                                            showToast(`Đã tải ${filename} (${kb} KB)! Hãy gỡ bản cũ trong chrome://extensions rồi nạp thư mục fb-tool-ext-v4.1.`, 'success');
+                                                            const { filename, kb } = await downloadExtensionZip('4.2');
+                                                            showToast(`Đã tải ${filename} (${kb} KB)! Hãy gỡ bản cũ trong chrome://extensions rồi nạp thư mục fb-tool-ext-v4.2.`, 'success');
                                                         } catch (e) {
-                                                            showToast(e?.message || 'Lỗi tải Extension v4.1', 'error');
+                                                            showToast(e?.message || 'Lỗi tải Extension v4.2', 'error');
                                                         }
                                                     }}
                                                     className="w-full flex items-center gap-2 px-4 py-2.5 text-xs text-primary hover:bg-primary/5 text-left font-bold transition-all"
                                                 >
                                                     <span className="material-symbols-outlined text-base text-primary">extension</span>
-                                                    Tải Extension v4.1 (.zip)
+                                                    Tải Extension v4.2 (.zip)
                                                 </button>
 
                                                 <button 
@@ -4080,11 +4474,50 @@ Input:
         }
 
 
-        function ContentEditor({ content, onContentChange, onFormatContent, images, onImagesChange, onTestAI, spinEnabled, setSpinEnabled, isRewriting, t, fbUser, groups = [], selectedGroups = new Set(), groupVariations = {}, onRegenerateVariations, onRegenerateSingleGroup, isGeneratingVariations = false, writingStyle = 'auto', setWritingStyle, selectedPage, setSelectedPage, fbPages = [] }) {
+        function ContentEditor({ content, onContentChange, onFormatContent, images, onImagesChange, imagesPerPost = 0, setImagesPerPost, shuffleImages = true, setShuffleImages, onRerollImages, onTestAI, spinEnabled, setSpinEnabled, isRewriting, t, fbUser, groups = [], selectedGroups = new Set(), groupVariations = {}, onRegenerateVariations, onRegenerateSingleGroup, isGeneratingVariations = false, writingStyle = 'auto', setWritingStyle, selectedPage, setSelectedPage, fbPages = [], onFetchPages, isFetchingPages = false }) {
             const { showToast } = useContext(AppContext);
             const fileInputRef = useRef(null);
             const [showPreview, setShowPreview] = useState(false);
             const [expandedPreviews, setExpandedPreviews] = useState({});
+            const [countDraft, setCountDraft] = useState(null);
+
+            const totalImages = images.length;
+            const effectiveImagesPerPost = getEffectiveImageCount(totalImages, imagesPerPost);
+            const isAllImagesSelected = totalImages === 0 || imagesPerPost <= 0 || imagesPerPost >= totalImages;
+            const handleStepImagesPerPost = (delta) => {
+                if (!setImagesPerPost || totalImages <= 0) return;
+                setCountDraft(null);
+                const current = effectiveImagesPerPost;
+                const next = Math.max(1, Math.min(totalImages, current + delta));
+                setImagesPerPost(next >= totalImages ? 0 : next);
+            };
+            const handleDirectImageCountInput = (rawValue) => {
+                if (!setImagesPerPost || totalImages <= 0) return;
+                const digitsOnly = String(rawValue || '').replace(/\D/g, '').slice(0, 3);
+                setCountDraft(digitsOnly);
+                if (!digitsOnly) return;
+                const parsed = parseInt(digitsOnly, 10);
+                if (!Number.isFinite(parsed) || parsed < 1) return;
+                setImagesPerPost(parsed >= totalImages ? 0 : parsed);
+            };
+            const imageRuleSummaryText = (() => {
+                if (totalImages === 0) return '';
+                if (shuffleImages) {
+                    if (effectiveImagesPerPost < totalImages) {
+                        return `Ngẫu nhiên ${effectiveImagesPerPost}/${totalImages} ảnh · Đảo thứ tự độc lập mỗi bài`;
+                    }
+                    return `Dùng đủ ${totalImages} ảnh · Đảo thứ tự ngẫu nhiên mỗi bài`;
+                }
+                if (effectiveImagesPerPost < totalImages) {
+                    const sampleCount = Math.min(3, Math.max(2, Math.ceil(totalImages / effectiveImagesPerPost)));
+                    const samples = [];
+                    for (let idx = 0; idx < sampleCount; idx++) {
+                        samples.push(`Bài ${idx + 1} (${formatRotationRange(totalImages, idx, effectiveImagesPerPost)})`);
+                    }
+                    return `Chia xoay vòng: ${samples.join(' · ')}`;
+                }
+                return `Giữ nguyên thứ tự ${totalImages} ảnh cho mọi bài`;
+            })();
 
             const handlePaste = (e) => {
                 const items = (e.clipboardData || e.originalEvent?.clipboardData)?.items;
@@ -4119,19 +4552,12 @@ Input:
 
             // Reusable helper to determine poster name, avatar, and background style for Facebook previews
             const getPosterInfo = () => {
-                if (selectedPage) {
-                    return {
-                        name: selectedPage.name,
-                        avatar: selectedPage.image || selectedPage.picture,
-                        initial: selectedPage.name ? selectedPage.name.charAt(0).toUpperCase() : 'P',
-                        isPage: true
-                    };
-                }
+                const resolved = resolveActiveIdentity(fbUser, selectedPage);
                 return {
-                    name: fbUser?.userName || 'Facebook User',
-                    avatar: fbUser?.userAvatar,
-                    initial: fbUser?.userName ? fbUser.userName.charAt(0).toUpperCase() : 'F',
-                    isPage: false
+                    name: resolved.name,
+                    avatar: resolved.avatar,
+                    initial: resolved.name ? resolved.name.charAt(0).toUpperCase() : (resolved.isPage ? 'P' : 'F'),
+                    isPage: resolved.isPage
                 };
             };
 
@@ -4221,7 +4647,26 @@ Input:
                     </div>
                     <div className="p-3.5 sm:p-6">
                         {/* Selector: Post identity (Cá nhân / Page) */}
-                        {fbUser && (
+                        {fbUser && (() => {
+                            const personal = resolvePersonalDisplay(fbUser);
+                            const activePageFromCookie = (fbUser.isPageProfile && fbUser.actingPageId)
+                                ? {
+                                    id: String(fbUser.actingPageId),
+                                    name: cleanFbDisplayName(fbUser.actingPageName || fbUser.userName || fbUser.name) || `Trang #${fbUser.actingPageId}`,
+                                    image: fbUser.actingPageAvatar || fbUser.userAvatar || null,
+                                    url: `https://www.facebook.com/profile.php?id=${fbUser.actingPageId}`
+                                }
+                                : null;
+                            const displayPages = activePageFromCookie
+                                ? mergeFbPagesLists(fbPages, [activePageFromCookie], fbUser)
+                                : mergeFbPagesLists(fbPages, [], fbUser);
+                            const matchedSelectedPage = selectedPage
+                                ? (displayPages.find(p => String(p.id) === String(selectedPage.id) || cleanFbDisplayName(p.name).toLowerCase() === cleanFbDisplayName(selectedPage.name).toLowerCase()) || selectedPage)
+                                : null;
+                            const isPersonalSelected = !matchedSelectedPage;
+                            const personalLabel = personal.hasRealName ? `${personal.name} (Cá nhân)` : 'Tài khoản cá nhân';
+
+                            return (
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 p-3 bg-blue-50/20 dark:bg-slate-900/30 rounded-2xl border border-blue-100/50 dark:border-slate-700/50 text-xs">
                                 <div className="flex items-center gap-2 text-text-secondary font-semibold">
                                     <span className="material-symbols-outlined text-[16px] text-primary">account_circle</span>
@@ -4230,47 +4675,70 @@ Input:
                                 <div className="flex flex-wrap items-center gap-2">
                                     {/* Personal Profile Option */}
                                     <button
+                                        type="button"
                                         onClick={() => setSelectedPage(null)}
-                                        className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-[11px] font-semibold transition-all ${!selectedPage ? 'bg-primary/10 text-primary border-primary/20 shadow-sm' : 'bg-white dark:bg-slate-900 text-text-secondary border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-800'}`}
+                                        className={`flex items-center gap-2 px-3 py-1.5 min-h-[38px] sm:min-h-0 rounded-xl border text-[11px] font-semibold transition-all ${isPersonalSelected ? 'bg-primary/10 text-primary border-primary/20 shadow-sm' : 'bg-white dark:bg-slate-900 text-text-secondary border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-800'}`}
                                     >
-                                        {fbUser.userAvatar ? (
-                                            <div className="w-5 h-5 rounded-full overflow-hidden bg-blue-500 bg-cover bg-center flex-shrink-0" style={{ backgroundImage: `url(${fbUser.userAvatar})` }} />
+                                        {personal.avatar ? (
+                                            <div className="w-5 h-5 rounded-full overflow-hidden bg-blue-500 bg-cover bg-center flex-shrink-0" style={{ backgroundImage: `url(${personal.avatar})` }} />
                                         ) : (
                                             <div className="w-5 h-5 rounded-full bg-gradient-to-tr from-blue-500 to-indigo-600 text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0">
-                                                {(fbUser.userName || fbUser.name || 'F').charAt(0).toUpperCase()}
+                                                {personal.name.charAt(0).toUpperCase()}
                                             </div>
                                         )}
-                                        <span>{fbUser.userName || fbUser.name || 'Facebook User'} (Cá nhân)</span>
+                                        <span className="truncate max-w-[190px] sm:max-w-[240px]">{personalLabel}</span>
                                     </button>
 
                                     {/* Pages Dropdown */}
-                                    {fbPages.length > 0 && (
+                                    {displayPages.length > 0 && (
                                         <div className="relative flex items-center">
+                                            {matchedSelectedPage && (matchedSelectedPage.image || matchedSelectedPage.picture) ? (
+                                                <div
+                                                    className="w-5 h-5 rounded-full bg-purple-500 bg-cover bg-center absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                                                    style={{ backgroundImage: `url(${matchedSelectedPage.image || matchedSelectedPage.picture})` }}
+                                                />
+                                            ) : (
+                                                <span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-[15px] text-purple-500 pointer-events-none">flag</span>
+                                            )}
                                             <select
-                                                value={selectedPage ? selectedPage.id : ''}
+                                                value={matchedSelectedPage ? String(matchedSelectedPage.id) : ''}
                                                 onChange={(e) => {
                                                     const pageId = e.target.value;
                                                     if (!pageId) {
                                                         setSelectedPage(null);
                                                     } else {
-                                                        const page = fbPages.find(p => p.id === pageId);
-                                                        setSelectedPage(page);
+                                                        const page = displayPages.find(p => String(p.id) === String(pageId));
+                                                        setSelectedPage(page || null);
                                                     }
                                                 }}
-                                                className={`pl-8 pr-4 py-1.5 rounded-xl border text-[11px] font-semibold transition-all outline-none bg-white dark:bg-slate-900 text-text-secondary border-gray-200 dark:border-slate-700 cursor-pointer appearance-none ${selectedPage ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20' : 'hover:bg-gray-50 dark:hover:bg-slate-800'}`}
+                                                className={`pl-9 pr-7 py-1.5 min-h-[38px] sm:min-h-0 max-w-[220px] sm:max-w-[260px] rounded-xl border text-[11px] font-semibold transition-all outline-none cursor-pointer appearance-none truncate ${matchedSelectedPage ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/30 shadow-sm' : 'bg-white dark:bg-slate-900 text-text-secondary border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-800'}`}
                                             >
-                                                <option value="">-- Chọn Trang/Page để đăng --</option>
-                                                {fbPages.map(p => (
-                                                    <option key={p.id} value={p.id}>{p.name}</option>
+                                                <option value="">-- Chọn Trang/Page --</option>
+                                                {displayPages.map(p => (
+                                                    <option key={p.id} value={p.id}>{p.name} (Trang)</option>
                                                 ))}
                                             </select>
-                                            <span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-[14px] text-purple-500 pointer-events-none">flag</span>
-                                            <span className="material-symbols-outlined absolute right-2 top-1/2 -translate-y-1/2 text-[14px] text-text-tertiary pointer-events-none">arrow_drop_down</span>
+                                            <span className="material-symbols-outlined absolute right-2 top-1/2 -translate-y-1/2 text-[15px] text-text-tertiary pointer-events-none">arrow_drop_down</span>
                                         </div>
+                                    )}
+
+                                    {/* Sync real personal name & managed Pages directly from Post page */}
+                                    {onFetchPages && (
+                                        <button
+                                            type="button"
+                                            disabled={isFetchingPages}
+                                            onClick={onFetchPages}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] sm:min-h-0 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-gray-50 dark:hover:bg-slate-800 text-[11px] font-semibold text-text-secondary hover:text-primary transition-colors disabled:opacity-50 whitespace-nowrap"
+                                            title="Cập nhật tên tài khoản cá nhân và danh sách Trang/Page từ Facebook"
+                                        >
+                                            <span className={`material-symbols-outlined text-[14px] ${isFetchingPages ? 'animate-spin' : ''}`}>sync</span>
+                                            <span>{isFetchingPages ? 'Đang tải...' : (displayPages.length > 0 ? 'Làm mới' : 'Tải Page')}</span>
+                                        </button>
                                     )}
                                 </div>
                             </div>
-                        )}
+                            );
+                        })()}
                         <div className="flex flex-wrap items-center justify-between gap-2 p-1.5 bg-gray-50 dark:bg-slate-900/50 rounded-xl border border-border-light mb-3 shadow-sm">
                             {onFormatContent && (
                                 <button
@@ -4363,7 +4831,12 @@ Input:
                                                     ))}
                                                 </div>
                                             </div>
-                                            {renderFacebookImages(images)}
+                                            {renderFacebookImages(selectImagesForPost(images, 0, imagesPerPost, false))}
+                                            {totalImages > 0 && (
+                                                <div className="px-3 py-1.5 border-t border-gray-100 dark:border-slate-800 text-[11px] text-text-secondary bg-gray-50/40 dark:bg-slate-900/40 tabular-nums">
+                                                    Hiển thị {effectiveImagesPerPost}/{totalImages} ảnh · {shuffleImages ? 'Xáo trộn mỗi bài' : (effectiveImagesPerPost < totalImages ? `Xoay vòng (${formatRotationRange(totalImages, 0, imagesPerPost)})` : 'Giữ nguyên thứ tự')}
+                                                </div>
+                                            )}
                                             <div className="px-3 py-1.5 border-t border-gray-100 dark:border-slate-700 flex justify-around text-text-tertiary bg-gray-50/50 dark:bg-slate-800/20">
                                                 {['thumb_up', 'chat_bubble_outline', 'share'].map(icon => (
                                                     <span key={icon} className="material-symbols-outlined text-[14px]">{icon}</span>
@@ -4393,20 +4866,33 @@ Input:
                                                 </span>
                                             )}
                                         </div>
-                                        {spinEnabled && (
-                                            <button 
-                                                type="button"
-                                                disabled={isGeneratingVariations}
-                                                onClick={onRegenerateVariations}
-                                                className="inline-flex items-center gap-1.5 text-[11px] normal-case tracking-normal text-white font-bold px-3 py-1.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 disabled:opacity-60 rounded-lg shadow-sm transition-all active:scale-95"
-                                                title="Dùng Gemini AI tạo ngay các biến thể nội dung khác biệt hoàn toàn cho từng nhóm"
-                                            >
-                                                <span className={`material-symbols-outlined text-[14px] ${isGeneratingVariations ? 'animate-spin' : ''}`}>
-                                                    {isGeneratingVariations ? 'progress_activity' : 'auto_awesome'}
-                                                </span>
-                                                {isGeneratingVariations ? 'Đang tạo biến thể AI...' : 'Tạo biến thể AI chống spam'}
-                                            </button>
-                                        )}
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            {totalImages > 1 && shuffleImages && onRerollImages && (
+                                                <button
+                                                    type="button"
+                                                    onClick={onRerollImages}
+                                                    className="inline-flex items-center gap-1.5 text-[11px] normal-case tracking-normal font-semibold px-2.5 py-1.5 bg-gray-100 dark:bg-slate-700 hover:bg-gray-200 dark:hover:bg-slate-600 text-text-main dark:text-gray-100 rounded-lg transition-colors whitespace-nowrap"
+                                                    title="Đổi lại tổ hợp ảnh ngẫu nhiên cho các nhóm"
+                                                >
+                                                    <span className="material-symbols-outlined text-[14px]">shuffle</span>
+                                                    Đổi tổ hợp ảnh
+                                                </button>
+                                            )}
+                                            {spinEnabled && (
+                                                <button 
+                                                    type="button"
+                                                    disabled={isGeneratingVariations}
+                                                    onClick={onRegenerateVariations}
+                                                    className="inline-flex items-center gap-1.5 text-[11px] normal-case tracking-normal text-white font-bold px-3 py-1.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 disabled:opacity-60 rounded-lg shadow-sm transition-all active:scale-95 whitespace-nowrap"
+                                                    title="Dùng Gemini AI tạo ngay các biến thể nội dung khác biệt hoàn toàn cho từng nhóm"
+                                                >
+                                                    <span className={`material-symbols-outlined text-[14px] ${isGeneratingVariations ? 'animate-spin' : ''}`}>
+                                                        {isGeneratingVariations ? 'progress_activity' : 'auto_awesome'}
+                                                    </span>
+                                                    {isGeneratingVariations ? 'Đang tạo biến thể AI...' : 'Tạo biến thể AI chống spam'}
+                                                </button>
+                                            )}
+                                        </div>
                                     </div>
                                     
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -4446,7 +4932,7 @@ Input:
                                                                     <span className="text-text-tertiary">➔</span>
                                                                     <span className="font-semibold text-primary truncate flex-1 hover:underline cursor-pointer" title={g.name}>{g.name}</span>
                                                                 </div>
-                                                                <div className="flex items-center gap-1.5 text-[10px] text-text-tertiary mt-0.5">
+                                                                <div className="flex items-center gap-1.5 text-[10px] text-text-tertiary mt-0.5 flex-wrap tabular-nums">
                                                                     {variation.isAiRewritten ? (
                                                                         <span className="inline-flex items-center gap-1 text-purple-600 dark:text-purple-400 font-semibold truncate">
                                                                             <span className="material-symbols-outlined text-[12px]">verified</span>
@@ -4454,6 +4940,17 @@ Input:
                                                                         </span>
                                                                     ) : (
                                                                         <span>{spinEnabled ? 'Sẽ tự động viết AI khi đăng' : 'Nội dung gốc'}</span>
+                                                                    )}
+                                                                    {totalImages > 0 && (
+                                                                        <>
+                                                                            <span aria-hidden="true">·</span>
+                                                                            <span>
+                                                                                {(variation.images || []).length}/{totalImages} ảnh
+                                                                                {!shuffleImages && effectiveImagesPerPost < totalImages
+                                                                                    ? ` (${formatRotationRange(totalImages, idx, imagesPerPost)})`
+                                                                                    : ''}
+                                                                            </span>
+                                                                        </>
                                                                     )}
                                                                 </div>
                                                             </div>
@@ -4507,7 +5004,26 @@ Input:
                         })()}
 
                         <div className="mb-4 sm:mb-6">
-                            <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">{t('image_label')}</label>
+                            <div className="flex items-center justify-between gap-2 mb-2">
+                                <div className="flex items-center gap-2 text-xs text-text-secondary">
+                                    <label className="font-semibold uppercase tracking-wider">{t('image_label')}</label>
+                                    {totalImages > 0 && (
+                                        <>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="font-medium tabular-nums">{totalImages} ảnh đã tải</span>
+                                        </>
+                                    )}
+                                </div>
+                                {totalImages > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => onImagesChange([])}
+                                        className="text-xs font-medium text-text-secondary hover:text-red-500 transition-colors px-2 py-1 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap"
+                                    >
+                                        Xóa tất cả
+                                    </button>
+                                )}
+                            </div>
                             <div
                                 className="group/upload border-2 border-dashed border-gray-200 dark:border-slate-600 rounded-2xl sm:rounded-3xl p-4 sm:p-6 flex flex-col items-center justify-center text-center hover:bg-blue-50/30 dark:hover:bg-slate-800/30 hover:border-primary/40 transition-all cursor-pointer bg-gray-50/50 dark:bg-slate-900/30"
                                 onClick={() => fileInputRef.current && fileInputRef.current.click()}
@@ -4527,24 +5043,175 @@ Input:
                                     e.target.value = '';
                                 }} />
                             </div>
-                            {images.length > 0 && (
-                                <div className="flex gap-3 sm:gap-4 mt-3 sm:mt-4 overflow-x-auto pb-2 pt-2.5 px-1 custom-scrollbar">
-                                    {images.map(img => (
-                                        <div key={img.id} className="relative w-20 h-20 sm:w-24 sm:h-24 flex-shrink-0 group">
-                                            <div className="w-full h-full rounded-xl overflow-hidden shadow-md border-2 border-gray-200 dark:border-slate-600 group-hover:border-primary transition-all">
-                                                <img src={img.data} className="w-full h-full object-cover" alt="Ảnh đính kèm" />
+                            {totalImages > 0 && (
+                                <>
+                                    <div className="flex gap-3 sm:gap-4 mt-3 sm:mt-4 overflow-x-auto pb-2 pt-2.5 px-1 custom-scrollbar">
+                                        {images.map((img, idx) => (
+                                            <div key={img.id} className="relative w-20 h-20 sm:w-24 sm:h-24 flex-shrink-0 group">
+                                                <div className="relative w-full h-full rounded-xl overflow-hidden shadow-md border-2 border-gray-200 dark:border-slate-600 group-hover:border-primary transition-all">
+                                                    <img src={img.data} className="w-full h-full object-cover" alt={`Ảnh #${idx + 1}`} />
+                                                    <span className="absolute bottom-0 left-0 bg-black/65 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-tr-lg tabular-nums">
+                                                        #{idx + 1}
+                                                    </span>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    aria-label={`Xóa ảnh #${idx + 1}`}
+                                                    onClick={() => onImagesChange(p => p.filter(i => i.id !== img.id))}
+                                                    className="absolute -top-2 -right-2 w-7 h-7 sm:w-6 sm:h-6 bg-white dark:bg-slate-700 text-red-500 rounded-full flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all hover:bg-red-500 hover:text-white shadow-md border border-gray-200 dark:border-slate-600 z-10"
+                                                >
+                                                    <span className="material-symbols-outlined text-[15px] sm:text-[14px]">close</span>
+                                                </button>
                                             </div>
-                                            <button
-                                                type="button"
-                                                aria-label="Xóa ảnh"
-                                                onClick={() => onImagesChange(p => p.filter(i => i.id !== img.id))}
-                                                className="absolute -top-2 -right-2 w-7 h-7 sm:w-6 sm:h-6 bg-white dark:bg-slate-700 text-red-500 rounded-full flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all hover:bg-red-500 hover:text-white shadow-md border border-gray-200 dark:border-slate-600 z-10"
-                                            >
-                                                <span className="material-symbols-outlined text-[15px] sm:text-[14px]">close</span>
-                                            </button>
+                                        ))}
+                                    </div>
+
+                                    {setImagesPerPost && setShuffleImages && (
+                                        <div className="mt-3 rounded-2xl bg-white dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/70 divide-y divide-slate-100 dark:divide-slate-700/60 overflow-hidden">
+                                            {/* Row 1: Per-post image count with unified segmented control */}
+                                            <div className="px-3.5 py-3 sm:px-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-4">
+                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                    <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-700/70 text-slate-600 dark:text-slate-300 flex items-center justify-center flex-shrink-0">
+                                                        <span className="material-symbols-outlined text-[18px]">photo_library</span>
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <div className="text-[13px] font-semibold text-text-main dark:text-white leading-tight">
+                                                            Số ảnh mỗi bài
+                                                        </div>
+                                                        <div className="text-[11px] text-text-secondary leading-snug mt-0.5 tabular-nums">
+                                                            {isAllImagesSelected
+                                                                ? `Đính kèm đủ ${totalImages} ảnh`
+                                                                : `Chọn ${effectiveImagesPerPost} trên ${totalImages} ảnh`}
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                <div className="inline-flex items-center p-1 rounded-xl bg-slate-100/90 dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-700/60 w-full sm:w-auto gap-1 flex-shrink-0">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => { setCountDraft(null); setImagesPerPost(0); }}
+                                                        className={`flex-1 sm:flex-initial min-h-[38px] sm:min-h-[32px] px-3 rounded-lg text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                                                            isAllImagesSelected
+                                                                ? 'bg-white dark:bg-slate-700 text-primary dark:text-white shadow-sm ring-1 ring-slate-200/70 dark:ring-slate-600/70'
+                                                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                                                        }`}
+                                                    >
+                                                        Tất cả
+                                                    </button>
+
+                                                    <div
+                                                        className={`inline-flex items-center flex-1 sm:flex-initial justify-between sm:justify-center rounded-lg px-1 min-h-[38px] sm:min-h-[32px] transition-all ${
+                                                            !isAllImagesSelected
+                                                                ? 'bg-white dark:bg-slate-700 shadow-sm ring-1 ring-slate-200/70 dark:ring-slate-600/70'
+                                                                : 'text-slate-500 dark:text-slate-400'
+                                                        }`}
+                                                    >
+                                                        <button
+                                                            type="button"
+                                                            aria-label="Giảm số ảnh mỗi bài"
+                                                            disabled={effectiveImagesPerPost <= 1}
+                                                            onClick={() => handleStepImagesPerPost(-1)}
+                                                            className="w-8 h-8 sm:w-7 sm:h-7 rounded-md flex items-center justify-center text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-600/70 active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
+                                                        >
+                                                            <span className="material-symbols-outlined text-[16px]">remove</span>
+                                                        </button>
+
+                                                        <div className="inline-flex items-center justify-center px-1.5 min-w-[54px] tabular-nums">
+                                                            <input
+                                                                type="text"
+                                                                inputMode="numeric"
+                                                                pattern="[0-9]*"
+                                                                aria-label="Số lượng ảnh mỗi bài"
+                                                                value={countDraft !== null ? countDraft : String(effectiveImagesPerPost)}
+                                                                onChange={(e) => handleDirectImageCountInput(e.target.value)}
+                                                                onFocus={(e) => e.target.select()}
+                                                                onBlur={() => setCountDraft(null)}
+                                                                className={`w-7 text-center text-[13px] font-bold bg-transparent outline-none tabular-nums ${
+                                                                    !isAllImagesSelected
+                                                                        ? 'text-text-main dark:text-white'
+                                                                        : 'text-slate-600 dark:text-slate-300'
+                                                                }`}
+                                                            />
+                                                            <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 select-none">
+                                                                /{totalImages}
+                                                            </span>
+                                                        </div>
+
+                                                        <button
+                                                            type="button"
+                                                            aria-label="Tăng số ảnh mỗi bài"
+                                                            disabled={effectiveImagesPerPost >= totalImages}
+                                                            onClick={() => handleStepImagesPerPost(1)}
+                                                            className="w-8 h-8 sm:w-7 sm:h-7 rounded-md flex items-center justify-center text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-600/70 active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
+                                                        >
+                                                            <span className="material-symbols-outlined text-[16px]">add</span>
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            {/* Row 2: Independent image shuffle toggle + live rule summary */}
+                                            <div className="px-3.5 py-3 sm:px-4 flex items-center justify-between gap-3">
+                                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                                    <div
+                                                        className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors ${
+                                                            shuffleImages
+                                                                ? 'bg-primary/10 text-primary'
+                                                                : 'bg-slate-100 dark:bg-slate-700/70 text-slate-500 dark:text-slate-300'
+                                                        }`}
+                                                    >
+                                                        <span className="material-symbols-outlined text-[18px]">
+                                                            {shuffleImages ? 'shuffle' : 'repeat'}
+                                                        </span>
+                                                    </div>
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="text-[13px] font-semibold text-text-main dark:text-white leading-tight">
+                                                            Xáo trộn ảnh
+                                                        </div>
+                                                        <div className="text-[11px] text-text-secondary leading-snug mt-0.5 tabular-nums">
+                                                            {imageRuleSummaryText}
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                <div className="flex items-center gap-2 flex-shrink-0">
+                                                    {totalImages > 1 && shuffleImages && onRerollImages && selectedGroups.size > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={onRerollImages}
+                                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] sm:min-h-[30px] rounded-lg text-[11px] font-semibold text-primary hover:bg-primary/10 transition-colors whitespace-nowrap"
+                                                            title="Đổi lại tổ hợp ảnh ngẫu nhiên"
+                                                        >
+                                                            <span className="material-symbols-outlined text-[14px]">refresh</span>
+                                                            <span>Đổi ảnh</span>
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        role="switch"
+                                                        aria-checked={shuffleImages}
+                                                        aria-label="Bật hoặc tắt chế độ xáo trộn ảnh"
+                                                        onClick={() => setShuffleImages(!shuffleImages)}
+                                                        className="min-w-[44px] min-h-[44px] sm:min-h-[32px] flex items-center justify-end cursor-pointer focus:outline-none"
+                                                    >
+                                                        <span
+                                                            className={`relative inline-flex h-[22px] w-10 flex-shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
+                                                                shuffleImages ? 'bg-primary' : 'bg-slate-300 dark:bg-slate-600'
+                                                            }`}
+                                                        >
+                                                            <span
+                                                                aria-hidden="true"
+                                                                className={`pointer-events-none inline-block h-[18px] w-[18px] transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                                                                    shuffleImages ? 'translate-x-[18px]' : 'translate-x-0'
+                                                                }`}
+                                                            ></span>
+                                                        </span>
+                                                    </button>
+                                                </div>
+                                            </div>
                                         </div>
-                                    ))}
-                                </div>
+                                    )}
+                                </>
                             )}
                         </div>
                         <div className="flex flex-col gap-3 pt-4 sm:pt-5 border-t border-border-light">
@@ -5497,8 +6164,8 @@ Input:
                 setDownloadSuccess('');
 
                 try {
-                    const { filename, kb } = await downloadExtensionZip('4.1');
-                    const successMsg = `Đã tải ${filename} hợp lệ (${kb} KB). Giải nén thư mục fb-tool-ext-v4.1 rồi cài vào chrome://extensions.`;
+                    const { filename, kb } = await downloadExtensionZip('4.2');
+                    const successMsg = `Đã tải ${filename} hợp lệ (${kb} KB). Giải nén thư mục fb-tool-ext-v4.2 rồi cài vào chrome://extensions.`;
                     setDownloadSuccess(successMsg);
                     if (showToast) {
                         showToast(successMsg, 'success');
@@ -5594,7 +6261,7 @@ Input:
                                                     </span>
                                                     <span>{isDownloading ? 'Đang kiểm tra & tải...' : t('ext_download_btn')}</span>
                                                     {!isDownloading && (
-                                                        <span className="text-[11px] font-mono bg-white/20 px-1.5 py-0.5 rounded shrink-0">v4.1</span>
+                                                        <span className="text-[11px] font-mono bg-white/20 px-1.5 py-0.5 rounded shrink-0">v4.2</span>
                                                     )}
                                                 </button>
                                                 <button
